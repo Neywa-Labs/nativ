@@ -462,6 +462,27 @@ final class LocalModelDiscoveryTests: XCTestCase {
         XCTAssertFalse(models.contains { $0.repoID == "org/stale-index-partial" })
     }
 
+    func testHidesSingleShardDownloadWhoseAuxiliaryWeightsArrivedFirst() async throws {
+        let repoID = "org/single-shard-in-flight"
+        try makeSnapshotWithIndependentShardIndex(
+            repoID: repoID,
+            indexedShardFilenames: ["model-00001-of-00001.safetensors"],
+            onDiskShardFilenames: ["mtp.safetensors"]
+        )
+        try write(
+            String(repeating: "x", count: 4096),
+            to: temporaryCache.appendingPathComponent(
+                "models--org--single-shard-in-flight/blobs/abc.incomplete"
+            )
+        )
+
+        let models = try await LocalModelDiscovery.scan(searchPaths: searchPaths)
+        let downloads = LocalModelDiscovery.incompleteDownloadsSynchronously(path: temporaryCache.path)
+
+        XCTAssertFalse(models.contains { $0.repoID == repoID })
+        XCTAssertEqual(downloads.map(\.repoID), [repoID])
+    }
+
     func testHidesSnapshotWithShardIndexButNoWeightsYet() async throws {
         try makeSnapshotWithIndependentShardIndex(
             repoID: "org/index-without-weights",
