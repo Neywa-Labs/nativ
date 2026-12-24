@@ -718,18 +718,18 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
 
         submenu.addItem(modelOptionMenuItem(title: "Load on Demand", modelID: nil))
 
-        let selectedModelID = model.settings.normalized().languageModelID
+        let activeModelID = model.activeLanguageModelID
         let pickerModels = localModels.filter { localModel in
-            localModel.repoID == selectedModelID
+            localModel.repoID == activeModelID
                 || localModel.isEligibleForLanguageModelPicker
         }
-        if let selectedModelID,
-            !localModels.contains(where: { $0.repoID == selectedModelID })
+        if let activeModelID,
+            !localModels.contains(where: { $0.repoID == activeModelID })
         {
             submenu.addItem(
                 modelOptionMenuItem(
-                    title: missingModelMenuLabel(selectedModelID),
-                    modelID: selectedModelID
+                    title: missingModelMenuLabel(activeModelID),
+                    modelID: activeModelID
                 ))
         }
 
@@ -742,7 +742,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             submenu.addItem(modelRowMenuItem(localModel))
         }
 
-        if pickerModels.isEmpty, selectedModelID == nil {
+        if pickerModels.isEmpty, activeModelID == nil {
             let message =
                 modelScanInProgress
                 ? "Scanning for local models…"
@@ -777,7 +777,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         )
         item.target = self
         item.representedObject = modelID ?? ""
-        item.state = model.settings.normalized().languageModelID == modelID ? .on : .off
+        item.state = model.activeLanguageModelID == modelID ? .on : .off
         return item
     }
 
@@ -797,7 +797,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             provider: localModel.provider,
             capabilities: localModel.capabilities,
             memoryEstimate: localModel.memoryEstimate(),
-            isSelected: model.settings.normalized().languageModelID == localModel.repoID,
+            isSelected: model.activeLanguageModelID == localModel.repoID,
             onSelect: { [weak self] in
                 self?.requestLanguageModelSwitch(to: localModel)
             }
@@ -817,7 +817,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
     }
 
     private var selectedModelMenuTitle: String {
-        guard let modelID = model.settings.normalized().languageModelID else {
+        guard let modelID = model.activeLanguageModelID else {
             return "On demand"
         }
         let shortName = modelID.split(separator: "/").last.map(String.init) ?? modelID
