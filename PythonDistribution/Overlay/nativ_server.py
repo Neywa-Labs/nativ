@@ -937,6 +937,12 @@ def current_tool_parser() -> str | None:
 
 
 def current_runtime_snapshot() -> dict[str, Any]:
+    # The overlay's load response and analytics heartbeat need the same cache
+    # registry as mlx-vlm's /metrics. Older releases exposed model_cache directly.
+    snapshot = getattr(base, "_server_runtime_snapshot", None)
+    if callable(snapshot):
+        return {**snapshot(), "analytics_db_path": ANALYTICS_STORE.path}
+
     config = base.model_cache.get("config") if isinstance(base.model_cache, dict) else None
     text_config = getattr(config, "text_config", None)
     loaded_context_size = getattr(text_config, "max_position_embeddings", None)

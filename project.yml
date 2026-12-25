@@ -347,6 +347,7 @@ targets:
       - path: Sources/Nativ/Features/SystemMonitor/SystemTelemetry.swift
       - path: Sources/Nativ/Features/Dashboard/NativAnalyticsStore.swift
       - path: Sources/Nativ/NativModel.swift
+      - path: Sources/Nativ/Features/Models/ModelsNativState.swift
       - path: Sources/Nativ/Utilities/ServerPortProbe.swift
       - path: Sources/Nativ/Utilities/Formatting.swift
       - path: Sources/Nativ/Features/Shared/NativComponents.swift

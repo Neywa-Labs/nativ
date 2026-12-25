@@ -13,6 +13,55 @@ struct SessionTokenActivitySample: Equatable, Sendable {
     }
 }
 
+struct LoadedModelSlots: Equatable {
+    let modelIDBySlot: [ModelPreloadSlot: String]
+    let inUseModelIDs: Set<String>
+
+    init(
+        settings: NativSettings,
+        runtime: NativRuntimeSnapshot?,
+        pendingPreloads: [ModelPreloadSlot: String] = [:]
+    ) {
+        // During startup the registry is partial. Keep pending roles visible,
+        // but prefer a reported model as soon as its cache group is ready.
+        var slots = pendingPreloads
+        var inUse = Set(slots.values)
+        if let models = runtime?.loadedModels {
+            for slot in ModelPreloadSlot.allCases {
+                if let id = models[slot.serverRole]?.model { slots[slot] = id }
+            }
+            inUse.formUnion(models.values.compactMap(\.model))
+        } else {
+            // Without the registry only the language slot can be confirmed.
+            // Protect saved models whose runtime state is unknown from deletion.
+            for (slot, id) in settings.savedPreloadSelections where slot != .language || runtime == nil {
+                inUse.insert(id)
+            }
+            if let id = runtime?.loadedModel {
+                slots[.language] = id
+                inUse.insert(id)
+            }
+        }
+        if let id = runtime?.serverLoadingModelID { inUse.insert(id) }
+        modelIDBySlot = slots
+        inUseModelIDs = inUse
+    }
+
+    var loadedModelIDs: Set<String> { Set(modelIDBySlot.values) }
+
+    func modelID(for slot: ModelPreloadSlot) -> String? {
+        modelIDBySlot[slot]
+    }
+
+    func slots(holding repoID: String) -> Set<ModelPreloadSlot> {
+        Set(modelIDBySlot.compactMap { $0.value == repoID ? $0.key : nil })
+    }
+
+    func isInUse(_ repoID: String) -> Bool {
+        inUseModelIDs.contains(repoID)
+    }
+}
+
 private struct PendingModelPreloadSwitch {
     let modelID: String
     let slot: ModelPreloadSlot
@@ -98,9 +147,10 @@ final class NativModel: ChatModelSwitchingSurface {
         HuggingFaceAuthentication.systemCredential()
     private(set) var externalModelCacheState = ExternalModelCacheReference.State.systemDefault
     private(set) var serverRestartCountdown: Int?
-    var settings = NativSettings.load() {
+    private let saveSettings: (NativSettings) -> Void
+    var settings: NativSettings {
         didSet {
-            settings.save()
+            saveSettings(settings)
             runtimeSettings.setDesired(settings.runtimeSettings)
         }
     }
@@ -116,6 +166,8 @@ final class NativModel: ChatModelSwitchingSurface {
     private var metricsTimer: Timer?
     private var metricsStartupGraceUntil: Date?
     private var settingsAppliedAtServerStart: NativSettings?
+    private var pendingPreloads: [ModelPreloadSlot: String]?
+    private(set) var skippedSpeechModelID: String?
     private var huggingFaceTokenAppliedAtServerStart: String?
     private var previousSessionPromptTokenCount: Int?
     private var previousSessionGeneratedTokenCount: Int?
@@ -133,7 +185,13 @@ final class NativModel: ChatModelSwitchingSurface {
     private let maxCurrentServerOutputCharacters = 50_000
     private let maxSessionActivitySamples = 120
 
-    init(kitLibrary: NativKitLibrary? = nil) {
+    init(
+        kitLibrary: NativKitLibrary? = nil,
+        settings: NativSettings = .load(),
+        saveSettings: @escaping (NativSettings) -> Void = { $0.save() }
+    ) {
+        self.saveSettings = saveSettings
+        self.settings = settings
         self.kitLibrary = kitLibrary ?? NativKitLibrary()
         NativAllTimeStats.removeLegacyStorage()
         configureServerCallbacks()
@@ -310,10 +368,15 @@ final class NativModel: ChatModelSwitchingSurface {
         metrics?.server.displayLoadedModel ?? NativFormatting.missingValue
     }
 
+    var isPreloading: Bool { isRunning && metricsLoading }
+
+    var canChangeModelSelection: Bool {
+        !modelSwitchInProgress && !isPreloading && !inferenceActivityInProgress
+    }
+
     var isModelLoading: Bool {
-        modelSwitchInProgress
-            || (settings.normalized().languageModelID != nil
-                && (metricsLoading || modelLoadingProgress != nil))
+        modelSwitchInProgress || isPreloading
+            || (settings.normalized().languageModelID != nil && modelLoadingProgress != nil)
     }
 
     var modelLoadingID: String? {
@@ -426,7 +489,15 @@ final class NativModel: ChatModelSwitchingSurface {
         throw NativAudioAnalysisError.serverNotRunning
     }
 
+    private func speechPreloadIssue(for modelID: String) -> String? {
+        LocalModelDiscovery.speechToTextPreloadIssue(repoID: modelID, path: settings.modelSearchPath)
+    }
+
     func startServer() {
+        startServer(skipping: nil)
+    }
+
+    private func startServer(skipping slot: ModelPreloadSlot?) {
         var shouldStartMetrics = false
         clearModelLoadFailure()
         currentServerOutput = ""
@@ -436,18 +507,17 @@ final class NativModel: ChatModelSwitchingSurface {
             return
         }
         metricsClient = NativMetricsClient(baseURL: settings.serverBaseURL)
-        modelLoadingProgress = settings.normalized().languageModelID == nil ? nil : 0
-        var launchArguments = settings.launchArguments
-        if let languageModelID = settings.normalized().languageModelID,
+        var launchSettings = settings.normalized()
+        if let slot { launchSettings.setModelID(nil, for: slot) }
+        modelLoadingProgress = launchSettings.languageModelID == nil ? nil : 0
+        if let languageModelID = launchSettings.languageModelID,
            LocalModelDiscovery.isKnownNonLanguageModel(
                repoID: languageModelID, searchPaths: settings.normalized().modelSearchRoots
-           ),
-           let modelFlagIndex = launchArguments.firstIndex(of: "--model"),
-           modelFlagIndex + 1 < launchArguments.count {
+           ) {
             // A stale, non-chat selection (e.g. a BERT encoder) would make the
             // server abort while pre-loading it. Start on-demand instead so it
             // still comes up.
-            launchArguments.removeSubrange(modelFlagIndex...(modelFlagIndex + 1))
+            launchSettings.languageModelID = nil
             modelLoadingProgress = nil
             settings.languageModelID = nil
             let modelName = languageModelID.split(separator: "/").last.map(String.init)
@@ -461,14 +531,12 @@ final class NativModel: ChatModelSwitchingSurface {
                     + "Choose a language model to load one."
             )
         }
-        if let speechToTextModelID = settings.normalized().speechToTextModelID,
-           let speechIssue = LocalModelDiscovery.speechToTextPreloadIssue(
-               repoID: speechToTextModelID,
-               path: settings.modelSearchPath
-           ),
-           let speechFlagIndex = launchArguments.firstIndex(of: "--stt-model"),
-           speechFlagIndex + 1 < launchArguments.count {
-            launchArguments.removeSubrange(speechFlagIndex...(speechFlagIndex + 1))
+        skippedSpeechModelID = nil
+        if let speechID = launchSettings.speechToTextModelID,
+            let speechIssue = speechPreloadIssue(for: speechID)
+        {
+            skippedSpeechModelID = speechID
+            launchSettings.speechToTextModelID = nil
             appendLog("\n\(speechIssue) Starting the server without it — dictation stays unavailable until that model is replaced or repaired.\n")
         }
         do {
@@ -478,24 +546,20 @@ final class NativModel: ChatModelSwitchingSurface {
                     throw NativError.portInUse(host: target.serverHost, port: target.serverPort)
                 }
             }
-            var launchEnvironment = settings.launchEnvironment
+            var launchEnvironment = launchSettings.launchEnvironment
             launchEnvironment["MLX_PLATFORM_ANALYTICS_DB_PATH"] = currentAnalyticsDatabaseURL().path
             if let effectiveHuggingFaceToken {
                 launchEnvironment[HuggingFaceAuthentication.environmentVariableName] = effectiveHuggingFaceToken
             }
             try server.start(
-                arguments: launchArguments,
+                arguments: launchSettings.launchArguments,
                 environment: launchEnvironment
             )
-            isRunning = true
-            settingsAppliedAtServerStart = settings.normalized()
-            huggingFaceTokenAppliedAtServerStart = effectiveHuggingFaceToken
+            recordServerStart(preloads: launchSettings.savedPreloadSelections)
             appendLog("\nStarted mlx-vlm-server.\n")
             shouldStartMetrics = true
         } catch NativError.alreadyRunning {
-            isRunning = true
-            settingsAppliedAtServerStart = settings.normalized()
-            huggingFaceTokenAppliedAtServerStart = effectiveHuggingFaceToken
+            recordServerStart(preloads: pendingPreloads ?? [:])
             appendLog("\nmlx-vlm-server is already running.\n")
             shouldStartMetrics = true
         } catch NativError.portInUse(let host, let port) {
@@ -516,6 +580,14 @@ final class NativModel: ChatModelSwitchingSurface {
             startMetricsPolling()
         }
         notifyMenuStateChanged()
+    }
+
+    func recordServerStart(preloads: [ModelPreloadSlot: String]) {
+        isRunning = true
+        settingsAppliedAtServerStart = settings.normalized()
+        huggingFaceTokenAppliedAtServerStart = effectiveHuggingFaceToken
+        pendingPreloads = preloads
+        metricsLoading = true
     }
 
     func stopServer(preserveSessionStats: Bool = false) {
@@ -648,7 +720,21 @@ final class NativModel: ChatModelSwitchingSurface {
         serverRestartCountdown = nil
     }
 
+    var loadedModelSlots: LoadedModelSlots {
+        LoadedModelSlots(
+            settings: settings,
+            runtime: isRunning ? metrics?.server : nil,
+            pendingPreloads: isRunning ? (pendingPreloads ?? [:]) : settings.savedPreloadSelections
+        )
+    }
+
+    var activeLanguageModelID: String? {
+        loadedModelSlots.modelID(for: .language)
+    }
+
     func switchLanguageModel(to modelID: String?) {
+        // Selecting the checked “Load on Demand” item must leave saved preloads intact.
+        if isRunning, modelID == nil, activeLanguageModelID == nil { return }
         switchPreloadedModel(to: modelID, for: .language)
     }
 
@@ -659,11 +745,11 @@ final class NativModel: ChatModelSwitchingSurface {
         availableModels: [LocalModel],
         onSelectionAccepted: @escaping () -> Void = {}
     ) -> Bool {
-        guard !modelSwitchInProgress, !inferenceActivityInProgress else {
+        guard canChangeModelSelection else {
             return false
         }
 
-        if let warning = preloadMemoryWarning(
+        if slot.supportsPreload, let warning = preloadMemoryWarning(
             for: localModel,
             slot: slot,
             availableModels: availableModels
@@ -683,7 +769,7 @@ final class NativModel: ChatModelSwitchingSurface {
     }
 
     func confirmPendingModelPreloadSwitch() {
-        guard !inferenceActivityInProgress else {
+        guard canChangeModelSelection else {
             return
         }
         guard let pendingModelPreloadSwitch else {
@@ -705,11 +791,60 @@ final class NativModel: ChatModelSwitchingSurface {
         modelPreloadMemoryWarning = nil
     }
 
+    func removeSavedPreload(for slot: ModelPreloadSlot, matching repoID: String) {
+        guard canChangeModelSelection,
+            settings.modelID(for: slot) == repoID,
+            loadedModelSlots.modelID(for: slot) != repoID
+        else { return }
+
+        clearSavedSelections(for: [slot], matching: repoID)
+    }
+
+    func didDeleteModel(_ repoID: String) {
+        clearSavedSelections(for: settings.slots(holding: repoID), matching: repoID, unpin: true)
+    }
+
+    private func clearSavedSelections(
+        for slots: Set<ModelPreloadSlot>,
+        matching repoID: String,
+        unpin: Bool = false
+    ) {
+        var next = settings
+        for slot in slots {
+            // Keep unrelated changes pending, including changes in other roles.
+            if settingsAppliedAtServerStart?.modelID(for: slot) == repoID {
+                settingsAppliedAtServerStart?.setModelID(nil, for: slot)
+            }
+            next.setModelID(nil, for: slot)
+        }
+        if unpin { next.pinnedModelIDs.removeAll { $0 == repoID } }
+        if skippedSpeechModelID == repoID { skippedSpeechModelID = nil }
+        settings = next
+        notifyMenuStateChanged()
+    }
+
+    func requestValidatedPreload(
+        _ localModel: LocalModel,
+        for slot: ModelPreloadSlot,
+        availableModels: [LocalModel]
+    ) {
+        if slot == .speechToText, let issue = speechPreloadIssue(for: localModel.repoID) {
+            setModelLoadFailure(modelID: localModel.repoID, message: issue)
+            return
+        }
+        requestPreloadedModelSwitch(to: localModel, for: slot, availableModels: availableModels)
+    }
+
+    func isSavedSelectionLoaded(_ modelID: String?, for slot: ModelPreloadSlot) -> Bool {
+        settings.normalized().modelID(for: slot) == modelID
+            && loadedModelSlots.modelID(for: slot) == modelID
+    }
+
     func switchPreloadedModel(
         to modelID: String?,
         for slot: ModelPreloadSlot
     ) {
-        guard !modelSwitchInProgress, !inferenceActivityInProgress else {
+        guard canChangeModelSelection else {
             return
         }
         clearModelLoadFailure()
@@ -718,15 +853,21 @@ final class NativModel: ChatModelSwitchingSurface {
         nextSettings.setModelID(modelID, for: slot)
         nextSettings = nextSettings.normalized()
         let normalizedModelID = nextSettings.modelID(for: slot)
-        let selectionIsAlreadyApplied = settings.normalized().modelID(for: slot)
-            == normalizedModelID
-            && server.isRunning
-            && !settingsRequireRestart
-        guard !selectionIsAlreadyApplied else {
+        if !slot.supportsPreload {
+            settings = nextSettings
+            return
+        }
+        if server.isRunning, !settingsRequireRestart,
+            isSavedSelectionLoaded(normalizedModelID, for: slot)
+        {
             return
         }
 
-        settings = nextSettings
+        // Stopping a hot-swapped model must not erase a different startup choice.
+        let activeID = loadedModelSlots.modelID(for: slot)
+        let shouldPreserveSavedSelection = normalizedModelID == nil && activeID != nil
+            && activeID != settings.modelID(for: slot)
+        if !shouldPreserveSavedSelection { settings = nextSettings }
         modelSwitchInProgress = true
         modelSwitchTargetID = normalizedModelID
         armModelSwitchWatchdog()
@@ -752,7 +893,7 @@ final class NativModel: ChatModelSwitchingSurface {
                 self.notifyMenuStateChanged()
                 return
             }
-            self.startServer()
+            self.startServer(skipping: shouldPreserveSavedSelection ? slot : nil)
             if !self.server.isRunning {
                 self.modelSwitchInProgress = false
                 self.modelSwitchTargetID = nil
@@ -787,10 +928,16 @@ final class NativModel: ChatModelSwitchingSurface {
                 estimate.workingSetBytes
             )
         }
-        var currentSelections = [ModelPreloadSlot: String]()
-        let normalizedSettings = settings.normalized()
-        for selectionSlot in ModelPreloadSlot.allCases {
-            currentSelections[selectionSlot] = normalizedSettings.modelID(for: selectionSlot)
+        var currentSelections = settings.savedPreloadSelections
+        // A switch starts the server with all saved preloads, including ones
+        // previously unloaded via the API. A skipped speech model costs nothing.
+        if let speechID = currentSelections[.speechToText],
+            speechPreloadIssue(for: speechID) != nil
+        {
+            currentSelections[.speechToText] = nil
+        }
+        if loadedModelSlots.modelID(for: slot) != candidate.repoID {
+            currentSelections[slot] = nil
         }
 
         return ModelPreloadMemoryWarning.evaluate(
@@ -1184,7 +1331,6 @@ final class NativModel: ChatModelSwitchingSurface {
         prefillProgress.apply(.reset)
         lastMetricsError = nil
         metrics = nil
-        metricsLoading = true
         sessionTokenActivity = []
         previousSessionPromptTokenCount = nil
         previousSessionGeneratedTokenCount = nil
@@ -1196,7 +1342,7 @@ final class NativModel: ChatModelSwitchingSurface {
                     guard let self else {
                         return
                     }
-                    self.refreshMetricsIfRunning(force: self.metricsLoading)
+                    self.refreshMetricsIfRunning(force: self.metricsLoading && self.metrics == nil)
                 }
             }
             RunLoop.main.add(timer, forMode: .common)
@@ -1221,6 +1367,7 @@ final class NativModel: ChatModelSwitchingSurface {
         lastMetricsError = nil
         lastMetricsFetchAt = nil
         metricsStartupGraceUntil = nil
+        pendingPreloads = nil
         metricsLoading = false
         modelLoadingProgress = nil
 
@@ -1242,36 +1389,52 @@ final class NativModel: ChatModelSwitchingSurface {
             return
         }
 
+        applyServerMetrics(fetchedMetrics)
+        refreshAllTimeStats(runtimePath: fetchedMetrics.server.analyticsDatabasePath)
+    }
+
+    func applyServerMetrics(_ fetchedMetrics: NativMetrics) {
         if !isRunning {
             isRunning = true
         }
         lastMetricsError = nil
         metricsStartupGraceUntil = nil
-        metricsLoading = false
-        modelLoadingProgress = nil
+        if fetchedMetrics.server.preloadInProgress {
+            metricsLoading = true
+            if pendingPreloads == nil { pendingPreloads = settings.savedPreloadSelections }
+        } else {
+            finishModelLoading()
+        }
         runtimeSettings.serverBecameReady()
         recordSessionActivity(
             promptTokenCount: fetchedMetrics.summary.promptTokensTotal,
             generatedTokenCount: fetchedMetrics.summary.generatedTokensTotal
         )
         metrics = fetchedMetrics
-        modelSwitchInProgress = false
-        modelSwitchTargetID = nil
         clearPreservedSessionStats()
-        refreshAllTimeStats(runtimePath: fetchedMetrics.server.analyticsDatabasePath)
 
         if menuIsOpen {
             notifyMenuStateChanged()
         }
     }
 
-    private func handleMetricsFetchFailure(_ error: Error) {
-        metricsFetchTask = nil
-        lastMetricsError = isTransientStartupMetricsError(error) ? nil : error.localizedDescription
+    private func finishModelLoading() {
+        pendingPreloads = nil
+        metricsLoading = false
+        modelLoadingProgress = nil
+        modelSwitchInProgress = false
+        modelSwitchTargetID = nil
+    }
 
-        if !menuIsOpen {
-            notifyMenuStateChanged()
-        }
+    func handleMetricsFetchFailure(_ error: Error) {
+        metricsFetchTask = nil
+        if isTransientStartupMetricsError(error) { return }
+
+        // Keep the last reported registry, but never infer a load or keep the
+        // picker locked from a partial snapshot after polling fails.
+        finishModelLoading()
+        lastMetricsError = error.localizedDescription
+        notifyMenuStateChanged()
     }
 
     private func isTransientStartupMetricsError(_ error: Error) -> Bool {
@@ -1447,8 +1610,7 @@ final class NativModel: ChatModelSwitchingSurface {
                 "\nModel switch did not confirm within \(Int(timeout))s; "
                     + "unlocking model controls.\n"
             )
-            self.modelSwitchInProgress = false
-            self.modelSwitchTargetID = nil
+            self.finishModelLoading()
             self.clearPreservedSessionStats()
             self.notifyMenuStateChanged()
         }

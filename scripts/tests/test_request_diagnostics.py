@@ -1,10 +1,12 @@
-"""Local diagnostics regression tests; no MLX imports or server startup."""
+"""Local diagnostics regression tests. Only the bundled-runtime check imports MLX."""
 import ast
 import atexit
+import importlib.util
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -18,7 +20,7 @@ class RequestDiagnosticsTests(unittest.TestCase):
         source = Path(__file__).resolve().parents[2] / "PythonDistribution/Overlay/nativ_server.py"
         imports = set("__future__ atexit asyncio json logging os re sqlite3 time uuid contextvars "
                       "dataclasses datetime threading types typing".split())
-        names = set("safe_failure_code safe_diagnostic_version AnalyticsStore MetricsTracker "
+        names = set("current_runtime_snapshot safe_failure_code safe_diagnostic_version AnalyticsStore MetricsTracker "
                     "RequestObservation ModelAggregate bucket_start_unix seconds_to_milliseconds "
                     "apply_per_model_request_defaults resolve_thinking_enabled".split())
         nodes = []
@@ -43,6 +45,38 @@ class RequestDiagnosticsTests(unittest.TestCase):
         self.ns["base"] = self.ns["SimpleNamespace"](logger=self.ns["logging"].getLogger(__name__))
         self.ns["ANALYTICS_STORE"] = self.store
         self.db = self.store._connection
+
+    def test_overlay_tracks_bundled_cache_registry_through_unload(self):
+        runtime = {"loaded_models": {"stt": {"model": "org/speech"}}, "preload_in_progress": True}
+        self.ns["base"] = SimpleNamespace(_server_runtime_snapshot=lambda: runtime)
+        self.ns["ANALYTICS_STORE"] = self.store
+        snapshot = self.ns["current_runtime_snapshot"]
+        self.assertEqual(snapshot()["loaded_models"]["stt"]["model"], "org/speech")
+        self.assertTrue(snapshot()["preload_in_progress"])
+        runtime.update(loaded_models={}, preload_in_progress=False)
+        self.assertEqual(snapshot()["loaded_models"], {})
+        self.assertFalse(snapshot()["preload_in_progress"])
+        self.assertEqual(snapshot()["analytics_db_path"], self.store.path)
+
+    @unittest.skipUnless(importlib.util.find_spec("mlx_vlm"), "requires the bundled Python runtime")
+    def test_bundled_server_reports_cache_groups_used_by_the_models_page(self):
+        import mlx_vlm.server as base
+
+        self.ns["base"] = base
+        self.ns["ANALYTICS_STORE"] = self.store
+        snapshot = self.ns["current_runtime_snapshot"]
+        for kind, group in (
+            ("text_generation", "text_generation"),
+            ("image_generation", "image_generation"),
+            ("audio_tts", "tts"),
+            ("audio_stt", "stt"),
+            ("embedding", "embedding"),
+        ):
+            cache = {"model_kind": kind, "model_path": "org/model"}
+            with self.subTest(kind=kind), patch.object(base.runtime, "model_cache", cache):
+                self.assertEqual(snapshot()["loaded_models"][group]["model"], "org/model")
+                base.runtime.model_cache.clear()
+                self.assertEqual(snapshot()["loaded_models"], {})
 
     def test_thinking_alias_precedes_model_defaults_and_metrics_agree(self):
         self.ns["_PER_MODEL_CONFIGS"] = {"demo": {"thinkingEnabled": True}}

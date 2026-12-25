@@ -83,13 +83,33 @@ Separate models can be assigned per role and loaded concurrently, memory permitt
 |---|---|
 | `languageModelID` | Active chat / generation model. |
 | `imageGenerationModelID` | Image generate/edit model. |
+| `textToSpeechModelID` | Speech generation. |
 | `speechToTextModelID` | Dictation and transcription. |
 | `embeddingModelID` | Smart search and embeddings. |
 
-The server preloads the selected language model at startup. A selection whose architecture is
-non-generative (for example a text encoder) is not preloaded — the server starts and loads a
-model on demand instead ([`NativModel.startServer`](../../Sources/Nativ/NativModel.swift)).
-Switching the active model restarts the server against the new selection.
+At startup, [NativModel.startServer](../../Sources/Nativ/NativModel.swift) requests
+the saved language, image generation, text-to-speech and speech-to-text models.
+The Models page keeps pending roles visible and disables switching until the server
+finishes preloading. Incompatible language models are skipped. A speech model missing
+required preprocessing files shows **Speech preload skipped**. The Embeddings
+control saves an on-demand selection without restarting the server.
+
+After startup, role badges come from `server.loaded_models` in [`/metrics`](developer.md).
+The menu bar picker follows the loaded language model. Older servers without
+per-role metrics can only show the reported language model. Nativ blocks deletion
+of loading and loaded models. When the server cannot report other roles, Nativ
+also protects saved preloads for those roles until you stop the server.
+
+API loads, swaps and `POST /unload` appear on the next metrics refresh, usually
+within five seconds. Unloading releases all models and keeps your startup choices.
+If an API request replaces your saved model, stopping the replacement skips that
+role for the current restart and keeps the saved model for next time.
+
+An unloaded startup choice shows **Saved for restart**. Choose **Remove from startup**
+in the model’s actions menu to clear it without restarting. Deleting the unloaded
+model also removes its saved selections without requiring a restart. Pressing Play restarts
+the server with the selected model and the other saved preloads. Nativ includes
+those models in its memory estimate.
 
 ## Per-model configuration
 
