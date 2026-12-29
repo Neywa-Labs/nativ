@@ -82,4 +82,38 @@ final class ShellEnvironmentTests: XCTestCase {
         )
         XCTAssertEqual(result, [:])
     }
+
+    // MARK: - toolSearchPath
+
+    func testToolSearchPathKeepsLoginShellPath() {
+        XCTAssertEqual(
+            ShellEnvironment.toolSearchPath(
+                loginShellPath: "/custom/bin:/usr/bin",
+                inheritedPath: "/usr/bin:/bin"
+            ),
+            "/custom/bin:/usr/bin"
+        )
+    }
+
+    func testToolSearchPathFallsBackWhenLoginShellCannotBeRead() {
+        for loginShellPath in [nil, ""] {
+            XCTAssertEqual(
+                ShellEnvironment.toolSearchPath(
+                    loginShellPath: loginShellPath,
+                    inheritedPath: "/usr/bin:/bin"
+                ),
+                "/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin"
+            )
+        }
+    }
+
+    func testToolSearchPathFallbackDoesNotRepeatDirectories() {
+        XCTAssertEqual(
+            ShellEnvironment.toolSearchPath(
+                loginShellPath: nil,
+                inheritedPath: "/usr/local/bin:/usr/bin"
+            ),
+            "/usr/local/bin:/usr/bin:/opt/homebrew/bin"
+        )
+    }
 }

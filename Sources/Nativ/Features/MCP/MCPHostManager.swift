@@ -327,7 +327,10 @@ final class MCPHostManager: ObservableObject {
             states[config.id] = .connecting
         }
         let searchPath = await Task.detached(priority: .utility) {
-            ShellEnvironment.resolveFromLoginShell(names: ["PATH"])["PATH"]
+            ShellEnvironment.toolSearchPath(
+                loginShellPath: ShellEnvironment.resolveFromLoginShell(names: ["PATH"])["PATH"],
+                inheritedPath: ProcessInfo.processInfo.environment["PATH"]
+            )
         }.value
         guard generation == reloadGeneration else { return }
 

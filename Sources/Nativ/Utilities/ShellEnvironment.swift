@@ -28,6 +28,25 @@ enum ShellEnvironment {
     /// Segment separating shell-startup noise from the `env` output.
     static let marker = "__NATIV_ENV__"
 
+    /// Where package managers commonly install tools. The `PATH` that launchd
+    /// hands to GUI apps includes neither.
+    static let commonToolDirectories = ["/opt/homebrew/bin", "/usr/local/bin"]
+
+    /// The `PATH` for launching the user's tools: the login shell's when it
+    /// could be read, otherwise the inherited one plus the common directories.
+    static func toolSearchPath(loginShellPath: String?, inheritedPath: String?) -> String {
+        if let loginShellPath, !loginShellPath.isEmpty {
+            return loginShellPath
+        }
+        var directories = (inheritedPath ?? "/usr/bin:/bin:/usr/sbin:/sbin")
+            .split(separator: ":")
+            .map(String.init)
+        for directory in commonToolDirectories where !directories.contains(directory) {
+            directories.append(directory)
+        }
+        return directories.joined(separator: ":")
+    }
+
     /// Resolves `names` by running the user's login shell once. Returns an
     /// empty dictionary on any failure (missing shell, timeout, …).
     static func resolveFromLoginShell(
