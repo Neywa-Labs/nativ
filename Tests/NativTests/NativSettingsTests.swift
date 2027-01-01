@@ -324,7 +324,7 @@ final class NativSettingsTests: XCTestCase {
         XCTAssertFalse(settings.launchArguments.contains("--embedding-model"))
     }
 
-    func testEmbeddingModelSlotRoundTripsAndRequiresRestart() throws {
+    func testEmbeddingModelSlotRoundTripsAndMatchesLaunchArguments() throws {
         var settings = NativSettings()
         settings.setModelID("org/embed", for: .embeddings)
         XCTAssertEqual(settings.modelID(for: .embeddings), "org/embed")
@@ -335,7 +335,10 @@ final class NativSettingsTests: XCTestCase {
             from: JSONEncoder().encode(settings)
         )
         XCTAssertEqual(decoded.embeddingModelID, "org/embed")
-        XCTAssertFalse(settings.hasSameLaunchConfiguration(as: NativSettings()))
+        XCTAssertEqual(
+            settings.hasSameLaunchConfiguration(as: NativSettings()),
+            !settings.launchArguments.contains("--embedding-model")
+        )
     }
 
     func testImageEditModelIsNotPassedToGenerationPreloadFlag() {
@@ -696,17 +699,15 @@ final class NativSettingsTests: XCTestCase {
         XCTAssertEqual(object["model"] as? String, "org/model")
     }
 
-    func testEveryPreloadSelectionRequiresServerRestart() {
+    func testOnlyLaunchablePreloadSelectionsRequireServerRestart() {
         let original = NativSettings()
 
         for slot in ModelPreloadSlot.allCases {
             var changed = original
             changed.setModelID("org/model", for: slot)
 
-            XCTAssertFalse(
-                original.hasSameLaunchConfiguration(as: changed),
-                "\(slot.displayName) should participate in restart detection"
-            )
+            let shouldRestart = slot != .embeddings || NativSettings.serverSupportsEmbeddingModelArgument
+            XCTAssertEqual(!original.hasSameLaunchConfiguration(as: changed), shouldRestart, slot.displayName)
         }
     }
 

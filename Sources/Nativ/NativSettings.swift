@@ -219,6 +219,21 @@ enum ModelPreloadSlot: String, CaseIterable, Identifiable, Sendable {
 
     var id: Self { self }
 
+    /// Cache groups returned by mlx-vlm in server.loaded_models.
+    var serverRole: String {
+        switch self {
+        case .language: "text_generation"
+        case .imageGeneration: "image_generation"
+        case .textToSpeech: "tts"
+        case .speechToText: "stt"
+        case .embeddings: "embedding"
+        }
+    }
+
+    var supportsPreload: Bool {
+        self != .embeddings || NativSettings.serverSupportsEmbeddingModelArgument
+    }
+
     var displayName: String {
         switch self {
         case .language:
@@ -1406,7 +1421,7 @@ struct NativSettings: Codable, Equatable {
             && lhs.imageGenerationModelID == rhs.imageGenerationModelID
             && lhs.textToSpeechModelID == rhs.textToSpeechModelID
             && lhs.speechToTextModelID == rhs.speechToTextModelID
-            && lhs.embeddingModelID == rhs.embeddingModelID
+            && (!ModelPreloadSlot.embeddings.supportsPreload || lhs.embeddingModelID == rhs.embeddingModelID)
             && lhs.serverAPIKey == rhs.serverAPIKey
             && lhs.huggingFaceToken == rhs.huggingFaceToken
             && lhs.serverHost == rhs.serverHost
@@ -1498,7 +1513,7 @@ struct NativSettings: Codable, Equatable {
         if let speechToTextModelID = settings.speechToTextModelID {
             arguments.append(contentsOf: ["--stt-model", speechToTextModelID])
         }
-        if Self.serverSupportsEmbeddingModelArgument,
+        if ModelPreloadSlot.embeddings.supportsPreload,
             let embeddingModelID = settings.embeddingModelID
         {
             arguments.append(contentsOf: ["--embedding-model", embeddingModelID])
@@ -1528,6 +1543,19 @@ struct NativSettings: Codable, Equatable {
         }
 
         return arguments
+    }
+
+    var savedPreloadSelections: [ModelPreloadSlot: String] {
+        let settings = normalized()
+        var selections: [ModelPreloadSlot: String] = [:]
+        for slot in ModelPreloadSlot.allCases where slot.supportsPreload {
+            selections[slot] = settings.modelID(for: slot)
+        }
+        return selections
+    }
+
+    func slots(holding repoID: String) -> Set<ModelPreloadSlot> {
+        Set(ModelPreloadSlot.allCases.filter { modelID(for: $0) == repoID })
     }
 
     func modelID(for slot: ModelPreloadSlot) -> String? {

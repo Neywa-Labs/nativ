@@ -27,6 +27,17 @@ Available routes:
 - Anthropic-compatible: `/v1/messages` and token-counting routes.
 - Operational: `/health`, `/metrics`, cache statistics, cache reset, and model unload.
 
+The `server` object in `GET /metrics` reports the following model state.
+
+- `loaded_models` maps each cache group to its model and adapter. An empty object
+  means no models are loaded once startup finishes.
+- `preload_in_progress` indicates that the registry may still be incomplete.
+- `model_load_progress` identifies the model and stage of an individual load.
+
+`POST /unload` releases all loaded models. The [Models page](models.md#roles-and-preloading)
+and menu bar picker update on the next metrics refresh, usually within five seconds.
+Saved preload choices apply again when the server restarts.
+
 External tools consume these endpoints — see [Integrations](integrations.md).
 
 ## Hugging Face token

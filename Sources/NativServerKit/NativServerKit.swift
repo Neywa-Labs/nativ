@@ -257,7 +257,7 @@ public struct NativMetrics: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         latest = try container.decodeIfPresent(NativLatestRequest.self, forKey: .latest)
         summary = (try? container.decode(NativMetricsSummary.self, forKey: .summary)) ?? NativMetricsSummary()
-        server = (try? container.decode(NativRuntimeSnapshot.self, forKey: .server)) ?? NativRuntimeSnapshot()
+        server = try container.decodeIfPresent(NativRuntimeSnapshot.self, forKey: .server) ?? NativRuntimeSnapshot()
         models = (try? container.decode([NativModelMetrics].self, forKey: .models)) ?? []
     }
 }
@@ -478,7 +478,24 @@ public struct NativLatestRequest: Decodable {
 }
 
 public struct NativRuntimeSnapshot: Decodable {
+    public struct LoadedModel: Decodable {
+        public let model: String?
+    }
+
+    private enum TerminalLoadStage: String {
+        case ready, failed, cancelled
+    }
+
+    private struct LoadProgress: Decodable {
+        let stage: String
+        let model: String?
+    }
+
     public let loadedModel: String?
+    /// A missing registry indicates a legacy server. An empty one confirms an unload.
+    public let loadedModels: [String: LoadedModel]?
+    public let preloadInProgress: Bool
+    public let serverLoadingModelID: String?
     public let loadedAdapter: String?
     public let loadedContextSize: Int?
     public let configuredContextLimit: Int?
@@ -495,6 +512,9 @@ public struct NativRuntimeSnapshot: Decodable {
 
     enum CodingKeys: String, CodingKey {
         case loadedModel = "loaded_model"
+        case loadedModels = "loaded_models"
+        case preloadInProgress = "preload_in_progress"
+        case loadProgress = "model_load_progress"
         case loadedAdapter = "loaded_adapter"
         case loadedContextSize = "loaded_context_size"
         case configuredContextLimit = "configured_context_limit"
@@ -508,6 +528,9 @@ public struct NativRuntimeSnapshot: Decodable {
 
     public init() {
         loadedModel = nil
+        loadedModels = nil
+        preloadInProgress = false
+        serverLoadingModelID = nil
         loadedAdapter = nil
         loadedContextSize = nil
         configuredContextLimit = nil
@@ -521,13 +544,22 @@ public struct NativRuntimeSnapshot: Decodable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        loadedModel = try container.decodeIfPresent(String.self, forKey: .loadedModel)
-        loadedAdapter = try container.decodeIfPresent(String.self, forKey: .loadedAdapter)
-        loadedContextSize = try container.decodeIfPresent(Int.self, forKey: .loadedContextSize)
-        configuredContextLimit = try container.decodeIfPresent(Int.self, forKey: .configuredContextLimit)
-        effectiveContextLimit = try container.decodeIfPresent(Int.self, forKey: .effectiveContextLimit)
-        loadedToolParser = try container.decodeIfPresent(String.self, forKey: .loadedToolParser)
-        analyticsDatabasePath = try container.decodeIfPresent(String.self, forKey: .analyticsDatabasePath)
+        loadedModel = try? container.decode(String.self, forKey: .loadedModel)
+        loadedModels = try container.decodeIfPresent([String: LoadedModel].self, forKey: .loadedModels)
+        preloadInProgress = container.decodeBoolIfPresent(forKey: .preloadInProgress)
+        if let progress = try? container.decode(LoadProgress.self, forKey: .loadProgress),
+            TerminalLoadStage(rawValue: progress.stage) == nil
+        {
+            serverLoadingModelID = progress.model
+        } else {
+            serverLoadingModelID = nil
+        }
+        loadedAdapter = try? container.decode(String.self, forKey: .loadedAdapter)
+        loadedContextSize = try? container.decode(Int.self, forKey: .loadedContextSize)
+        configuredContextLimit = try? container.decode(Int.self, forKey: .configuredContextLimit)
+        effectiveContextLimit = try? container.decode(Int.self, forKey: .effectiveContextLimit)
+        loadedToolParser = try? container.decode(String.self, forKey: .loadedToolParser)
+        analyticsDatabasePath = try? container.decode(String.self, forKey: .analyticsDatabasePath)
         continuousBatchingEnabled = container.decodeBoolIfPresent(forKey: .continuousBatchingEnabled)
         requestQueueDepth = container.decodeIntIfPresent(forKey: .requestQueueDepth)
         apc = (try? container.decode(NativAPCSnapshot.self, forKey: .apc)) ?? NativAPCSnapshot()
