@@ -10,13 +10,14 @@ struct PerplexityBrowsingProvider: WebBrowsingProviderClient {
         limit: Int
     ) async throws -> [WebSearchResult] {
         let apiKey = try access.apiKey(for: provider)
-        let request = try transport.postRequest(
+        var request = try transport.postRequest(
             url: "https://api.perplexity.ai/search",
             provider: provider,
             apiKey: apiKey,
             authentication: .bearer,
             body: PerplexitySearchRequest(query: query, maxResults: limit)
         )
+        request.setValue("nativ", forHTTPHeaderField: "X-Pplx-Integration")
         let response: PerplexitySearchResponse = try await transport.response(for: request, provider: provider)
         return response.results.prefix(limit).compactMap {
             WebSearchResult(title: $0.title, url: $0.url, snippet: $0.snippet)
