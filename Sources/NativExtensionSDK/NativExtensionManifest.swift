@@ -12,6 +12,7 @@ public enum NativExtensionPermission: String, Codable, CaseIterable, Hashable, S
     case modelsSpeechToText = "models.speechToText"
     case overlay
     case notifications
+    case androidDevices = "devices.android"
     case namespacedStorage = "storage.namespaced"
 
     public var displayName: String {
@@ -28,6 +29,8 @@ public enum NativExtensionPermission: String, Codable, CaseIterable, Hashable, S
             "Screen overlay"
         case .notifications:
             "Notifications"
+        case .androidDevices:
+            "Android devices"
         case .namespacedStorage:
             "Extension storage"
         }
