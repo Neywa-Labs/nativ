@@ -20,6 +20,11 @@ final class GhostLibrary {
     private(set) var explorations: [GhostExploreRun] = []
     /// Queued and running jobs.
     private(set) var jobs: [GhostJob] = []
+    /// The kind of device on screen; Ghost may not drive the other kind.
+    private(set) var shownMode = GhostDeviceMode.phone
+    /// Says what was paused or stopped because it would have driven a hidden device.
+    var safetyWarning: String?
+    @ObservationIgnored private var hiding: Task<Void, Never>?
     /// The result of the last thing asked for.
     var notice: GhostNotice?
 
@@ -31,8 +36,14 @@ final class GhostLibrary {
         self.backend = backend
     }
 
+    /// Every device Ghost is busy with, whichever one the page is showing.
+    var activeDevices: [String] {
+        let exploring = exploration.running ? [exploration.device].compactMap { $0 } : []
+        return Set(jobs.compactMap(\.phoneSerial) + exploring).sorted()
+    }
+
     func activity(on device: String) -> GhostActivity? {
-        if exploration.running { return .exploring(exploration.package ?? "") }
+        if exploration.running, exploration.device == device { return .exploring(exploration.package ?? "") }
         let statuses = jobs.filter { $0.phoneSerial == device }.compactMap(\.status)
         if statuses.contains("running") { return .running }
         return statuses.contains("pending") ? .queued : nil
@@ -46,7 +57,7 @@ final class GhostLibrary {
 
     /// Ends an exploration, or stops and cancels this phone's jobs.
     func stopActivity(on device: String) async {
-        if exploration.running { return await stopExploring() }
+        if exploration.running, exploration.device == device { return await stopExploring() }
         for job in jobs where job.phoneSerial == device && ["running", "pending"].contains(job.status) {
             _ = await change(nil) { try await send("POST", "/api/scheduler/queue/\(job.id)/kill", [:]) }
         }
@@ -71,6 +82,58 @@ final class GhostLibrary {
         try? await send("POST", "/nativ/release", ["device": device])
     }
 
+    func show(_ mode: GhostDeviceMode) async {
+        shownMode = mode
+        safetyWarning = nil
+        guard state == .ready else { return }
+        // One at a time: two overlapping passes would toggle the same schedule back on.
+        let previous = hiding
+        let next = Task {
+            await previous?.value
+            await hideOtherDevices()
+        }
+        hiding = next
+        await next.value
+    }
+
+    /// Pauses schedules and ends jobs that target a device the page is not showing, and says so.
+    private func hideOtherDevices() async {
+        do {
+            // First, so that nothing new can start while the rest is tidied up.
+            try await send("POST", "/nativ/shown", ["kind": shownMode == .emulator ? "emulator" : "phone"])
+            schedules = try await get("/api/schedules")
+            let hidden = GhostSchedule.hidden(from: shownMode, in: schedules)
+            for schedule in hidden {
+                try await send("POST", "/api/schedules/\(schedule.id)/toggle", [:])
+            }
+            await refreshActivity()
+            // Nothing runs on a real phone, and nothing on an emulator that is not on screen.
+            let elsewhere = { [shownMode] (id: String) in
+                shownMode != .emulator || !GhostLookOnly.isEmulator(id)
+            }
+            let stranded = activeDevices.filter(elsewhere)
+            for device in stranded { await stopActivity(on: device) }
+            await refreshActivity()
+            let stillRunning = activeDevices.contains(where: elsewhere)
+
+            var done: [String] = []
+            if !hidden.isEmpty {
+                done.append("paused \(hidden.count == 1 ? "1 schedule" : "\(hidden.count) schedules")")
+            }
+            if !stranded.isEmpty && !stillRunning { done.append("stopped what was running") }
+            if stillRunning {
+                safetyWarning = "Ghost could not stop what is running. Use Stop below."
+                await refresh()
+            } else if !done.isEmpty {
+                safetyWarning = "For safety, Ghost \(done.joined(separator: " and ")). "
+                    + "Nothing runs on a real phone by itself."
+                await refresh()
+            }
+        } catch {
+            safetyWarning = "Ghost could not check which schedules may run. \(error.localizedDescription)"
+        }
+    }
+
     func start(llmBaseURL: URL, llmAPIKey: String?) {
         guard state != .starting, state != .ready else { return }
         state = .starting
@@ -79,6 +142,7 @@ final class GhostLibrary {
                 try await backend.start(llmBaseURL: llmBaseURL, llmAPIKey: llmAPIKey)
                 try Task.checkCancellation()
                 state = .ready
+                await hideOtherDevices()
                 await refresh()
                 poll()
             } catch {
@@ -92,6 +156,7 @@ final class GhostLibrary {
         startTask?.cancel()
         pollTask?.cancel()
         state = .stopped
+        safetyWarning = nil
         skills = []
         schedules = []
         runs = []
@@ -139,7 +204,7 @@ final class GhostLibrary {
         }
     }
 
-    func saveSkill(named name: String, steps: [GhostStep]) async -> Bool {
+    func saveSkill(named name: String, steps: [GhostStep], origin: String) async -> Bool {
         let identifier = GhostSkill.identifier(from: name)
         guard !identifier.isEmpty else {
             notice = GhostNotice(text: "Give the skill a name with letters or numbers.", isError: true)
@@ -156,6 +221,9 @@ final class GhostLibrary {
                 "name": identifier,
                 "app_package": package,
                 "steps": GhostStep.replay(of: steps).map(\.json),
+            ])
+            try await send("PUT", "/api/skills/\(escaped(identifier))/update", [
+                "description": "\(origin) · \(steps.count) steps",
             ])
         }
     }

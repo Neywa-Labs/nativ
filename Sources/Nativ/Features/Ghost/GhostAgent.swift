@@ -20,6 +20,12 @@ struct GhostAgent {
         A screen that is animating cannot be listed; you then get a picture of it instead, so judge from the picture.
         """
 
+    static let lookOnlyInstruction = """
+         This phone is look only: you can open Clock, Calculator or Reddit, swipe up or down, go back or home, \
+        and read the screen. You cannot tap or type. To scroll down, swipe from x 360 y 1200 to x 360 y 500. \
+        Open apps with launch_app using these exact package names: \(GhostLookOnly.appNames).
+        """
+
     /// Actions after which the model is shown the screen again.
     private static let screenChangingTools: Set<String> = [
         "tap", "tap_element", "swipe", "type_text", "press_back", "press_home", "press_key", "launch_app", "open_url",
@@ -33,6 +39,7 @@ struct GhostAgent {
     let log: (GhostLogEntry) -> Void
     /// Told when a request has to wait for the model to finish loading, and when it stops waiting.
     var waitingForModel: (Bool) -> Void = { _ in }
+    var extraInstruction = ""
     var modelLoadRetryDelay = Duration.seconds(1)
     var modelLoadTimeout = Duration.seconds(300)
 
@@ -43,7 +50,7 @@ struct GhostAgent {
         request: (_ messages: [MLXChatMessage], _ tools: [MLXChatToolDefinition]) -> MLXChatCompletionRequest
     ) async throws {
         var messages = [
-            MLXChatMessage(role: "system", content: Self.systemPrompt),
+            MLXChatMessage(role: "system", content: Self.systemPrompt + extraInstruction),
             MLXChatMessage(role: "user", content: task),
         ]
         let offered = Set(tools.map(\.function.name))

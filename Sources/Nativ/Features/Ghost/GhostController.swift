@@ -49,11 +49,14 @@ final class GhostController {
     /// The last finished task, if Ghost can replay it.
     private(set) var recording: [GhostStep] = []
     private(set) var isRecordingSaved = false
+    private var recordedOn: GhostDevice?
     private var steps: [GhostStep] = []
     private var isReplayable = true
     private var nativModel: NativModel?
 
     private let bridge: any GhostBridging
+    /// A real phone can only be looked at and moved around in.
+    var isRestricted: Bool { mode == .phone }
     private var tools: [MCPToolInfo] = []
     private var connectTask: Task<Void, Never>?
     private var mirrorTask: Task<Void, Never>?
@@ -65,7 +68,7 @@ final class GhostController {
         emulator: any GhostEmulating = GhostEmulator()
     ) {
         self.emulator = emulator
-        self.bridge = bridge
+        self.bridge = GhostGuardedBridge(base: bridge)
         self.library = library ?? GhostLibrary()
     }
 
@@ -113,6 +116,8 @@ final class GhostController {
         library.stop()
         recording = []
         mustChoosePhone = false
+        mode = .phone
+        Task { await library.show(.phone) }
         allDevices = []
         stopEmulator()
         selectedDeviceID = nil
@@ -139,6 +144,7 @@ final class GhostController {
     func select(mode newMode: GhostDeviceMode) {
         guard newMode != mode, !isRunningTask else { return }
         mode = newMode
+        Task { await library.show(newMode) }
         mustChoosePhone = devices.count > 1
         selectedDeviceID = GhostDevice.selection(among: devices, current: nil, mustChoose: mustChoosePhone)
     }
@@ -251,8 +257,11 @@ final class GhostController {
         taskText = ""
         recording = []
         isRecordingSaved = false
+        recordedOn = allDevices.first { $0.id == device }
         steps = []
         isReplayable = true
+        let restricted = !GhostLookOnly.isEmulator(device)
+        let offered = restricted ? tools.filter { GhostLookOnly.tools.contains($0.name) } : tools
         record(GhostLogEntry(kind: .task, title: task, detail: modelID))
         agentTask = Task {
             defer { isRunningTask = false }
@@ -278,8 +287,9 @@ final class GhostController {
                     },
                     log: { [weak self] in self?.record($0) }
                 )
+                if restricted { agent.extraInstruction = GhostAgent.lookOnlyInstruction }
                 agent.waitingForModel = { [weak self] in self?.taskStatus = $0 ? "Loading model…" : "Working…" }
-                try await agent.run(task: task, device: device, tools: GhostToolset.definitions(from: tools)) {
+                try await agent.run(task: task, device: device, tools: GhostToolset.definitions(from: offered)) {
                     MLXChatCompletionRequest(
                         model: modelID,
                         messages: $0,
@@ -294,7 +304,7 @@ final class GhostController {
                     )
                 }
                 // Only a run that ended with an answer is worth replaying.
-                if isReplayable, log.last?.kind == .reply { recording = steps }
+                if isReplayable, !restricted, log.last?.kind == .reply { recording = steps }
             } catch is CancellationError {
                 record(GhostLogEntry(kind: .stopped, title: "Stopped."))
             } catch NativChatError.httpStatus(let status, _) {
@@ -308,7 +318,15 @@ final class GhostController {
     }
 
     func saveRecording(named name: String) async {
-        if await library.saveSkill(named: name, steps: recording) { isRecordingSaved = true }
+        guard let recordedOn else { return }
+        let origin = GhostSkill.origin(mode: recordedOn.mode, deviceName: recordedOn.name)
+        if await library.saveSkill(named: name, steps: recording, origin: origin) { isRecordingSaved = true }
+    }
+
+    /// What a device is called in a sentence.
+    func deviceLabel(_ serial: String) -> String {
+        if serial.hasPrefix("emulator-") { return "Emulator" }
+        return allDevices.first { $0.id == serial }?.name ?? "your phone"
     }
 
     private func remember(_ tool: String, argumentsJSON: String) {

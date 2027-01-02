@@ -7,6 +7,7 @@ line with the port, and exits (with any jobs it started) when its stdin closes, 
 import hmac
 import json
 import os
+import re
 import runpy
 import signal
 import socket
@@ -31,6 +32,63 @@ class TokenOnly:
             return await send({"type": "websocket.close", "code": 1008})
         await send({"type": "http.response.start", "status": 401, "headers": []})
         await send({"type": "http.response.body", "body": b""})
+
+
+class LookOnly:
+    """Serve only the routes Nativ uses, and refuse the ones that would drive a real phone at once.
+
+    Ghost's API can also tap, type and run commands on a phone directly; none of that is reachable.
+    """
+
+    ROUTES = (
+        ("GET", r"/api/(health|skills|schedules|explorer/(runs|status)|scheduler/(queue|history))"),
+        ("POST", r"/nativ/(claim|release|shown)"),
+        ("POST", r"/api/scheduler/queue/[0-9]+/kill"),
+        ("POST", r"/api/schedules(/[0-9]+/toggle)?"),
+        ("DELETE", r"/api/schedules/[0-9]+"),
+        ("POST", r"/api/skills/create-from-recording"),
+        ("PUT", r"/api/skills/[^/]+/update"),
+        ("POST", r"/api/skills/[^/]+/run"),
+        ("DELETE", r"/api/skills/[^/]+"),
+        ("POST", r"/api/explorer/(start|stop)"),
+    )
+
+    def __init__(self, app, may_drive):
+        self.app = app
+        self.may_drive = may_drive
+
+    @staticmethod
+    def drives(path):
+        return path == "/api/explorer/start" or (path.startswith("/api/skills/") and path.endswith("/run"))
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        method, path = scope["method"], scope["path"]
+        if not any(method == verb and re.fullmatch(pattern, path) for verb, pattern in self.ROUTES):
+            await send({"type": "http.response.start", "status": 403, "headers": []})
+            return await send({"type": "http.response.body", "body": b""})
+        if method != "POST" or not self.drives(path):
+            return await self.app(scope, receive, send)
+        messages = []
+        while not messages or messages[-1].get("more_body"):
+            messages.append(await receive())
+        try:
+            data = json.loads(b"".join(message.get("body", b"") for message in messages))
+            # "device" is what both routes act on; without it Ghost would fall back to its default.
+            device = data.get("device")
+            others = [data.get(key) for key in ("phone_serial", "serial") if data.get(key)]
+            refused = not all(self.may_drive(phone) for phone in [device, *others])
+        except (ValueError, AttributeError):
+            refused = True
+        if refused:
+            await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"application/json")]})
+            return await send({"type": "http.response.body", "body": b'{"detail": "Look only is on for your phone."}'})
+
+        async def replay():
+            return messages.pop(0) if messages else await receive()
+
+        return await self.app(scope, replay, send)
 
 
 def run_skill(runner, arguments):
@@ -85,6 +143,16 @@ def add_phone_claims(app):
 
     lock = threading.RLock()
     held = set()
+    # Which kind of device the page is showing. Nothing launches until Nativ says.
+    shown = {"kind": None}
+
+    def allowed(phone):
+        # Look only: nothing is ever run on a real phone from here.
+        return kind_of(phone) == "emulator" and shown["kind"] == "emulator"
+
+    def kind_of(phone):
+        return "emulator" if re.fullmatch(r"emulator-[0-9]+", str(phone)) else "phone"
+
     launch = job_engine._launch_scheduled_job
 
     def exploring(phone):
@@ -95,7 +163,7 @@ def add_phone_claims(app):
         with lock:
             phone = job_row.get("phone_serial")
             # An unlaunched job stays queued and is tried again on the next tick.
-            if phone not in held and not exploring(phone):
+            if allowed(phone) and phone not in held and not exploring(phone):
                 launch(db, job_row)
 
     job_engine._launch_scheduled_job = launch_unless_claimed
@@ -109,6 +177,19 @@ def add_phone_claims(app):
                 raise HTTPException(409, "The phone is busy with another Ghost task.")
             held.add(phone)
         return {"ok": True}
+
+    @app.post("/nativ/shown")
+    def show(data: dict):
+        """Jobs for the kind of device that is not on screen never start."""
+        with lock:
+            shown["kind"] = data.get("kind")
+        return {"ok": True}
+
+    def may_drive(phone):
+        """Skill runs and exploring start at once, outside the queue."""
+        return kind_of(phone) == "emulator"
+
+    app.add_middleware(LookOnly, may_drive=may_drive)
 
     @app.post("/nativ/release")
     def release(data: dict):

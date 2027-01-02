@@ -230,6 +230,7 @@ targets:
       - path: Sources/Nativ/Features/Ghost/GhostModels.swift
       - path: Sources/Nativ/Features/Ghost/GhostLibraryModels.swift
       - path: Sources/Nativ/Features/Ghost/GhostAgent.swift
+      - path: Sources/Nativ/Features/Ghost/GhostSafety.swift
       - path: Sources/Nativ/Features/Routines/Routine.swift
       - path: Sources/Nativ/Features/Routines/ScheduledTaskChatLinker.swift
       - path: Sources/Nativ/Features/Routines/ScheduledTaskNotification.swift

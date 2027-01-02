@@ -109,6 +109,7 @@
 		2586E842357D9C0567C2572F /* ChatArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BDC9AFB58899E777CFF3BCD /* ChatArchive.swift */; };
 		259AF3C82F2C9D591F5F65AB /* ChatPendingDecisionScopeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECB1843F0096FDFCFAE21DC0 /* ChatPendingDecisionScopeTests.swift */; };
 		25A5064ED5552EA7DC8A562F /* SafeLocalFileWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E56BA346D88CC58DE21D448 /* SafeLocalFileWriter.swift */; };
+		25EA695CDF5ABC46D27D12D0 /* GhostSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FA28FCCE631144F40F3D4D2 /* GhostSafety.swift */; };
 		262B103D41BA05765170C21A /* ChatTranscriptPresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0BAEA101D7ED907CE4A2FCF /* ChatTranscriptPresentation.swift */; };
 		276CD3A0BBC5127714E407CA /* ControlPanelDependencies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90494E1AE30EF515482DDBE7 /* ControlPanelDependencies.swift */; };
 		28197A70541BE1F1F482BCF4 /* PDFDocumentTextExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCB2C50E190D5DBA2E237FB2 /* PDFDocumentTextExtractor.swift */; };
@@ -553,6 +554,7 @@
 		CDF8E6C652790E68F71FEC06 /* SpreadsheetDocumentTextExtractor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DEDC3ED3F36B830E8BF4499 /* SpreadsheetDocumentTextExtractor.swift */; };
 		CEE42CCB57866B76CE85E588 /* MCPServerConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9A7A7ACB288953FD476C47E8 /* MCPServerConfig.swift */; };
 		CFE41B9A0EF8EAA3CDA4B83F /* ChatTextSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BBF7A59DCE85B6CEBFFD743 /* ChatTextSearch.swift */; };
+		D0FFA0F57F83BF81C1D4DAED /* GhostSafety.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FA28FCCE631144F40F3D4D2 /* GhostSafety.swift */; };
 		D216AECC15E5C33F4AD2E7A9 /* ParakeetAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D62A03570B3CA428AE9833F /* ParakeetAudio.swift */; };
 		D2D5168B1A4243EB55EB1D68 /* RealtimeAudioMeterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C01D6D1C8C321F16B5FD31F8 /* RealtimeAudioMeterTests.swift */; };
 		D3685296B33A99A38484E1C1 /* VoiceWakeWordMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A32566789FAC7C0BFBDBC66D /* VoiceWakeWordMonitor.swift */; };
@@ -798,6 +800,7 @@
 		0DBC23C0369758C056A8182D /* ScheduledTaskChatLinkerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduledTaskChatLinkerTests.swift; sourceTree = "<group>"; };
 		0EDEFBF532A91CAE0653C030 /* AudioDiarization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDiarization.swift; sourceTree = "<group>"; };
 		0F5BF52CED5DE873DD6BF02B /* CodexCLIProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CodexCLIProfile.swift; sourceTree = "<group>"; };
+		0FA28FCCE631144F40F3D4D2 /* GhostSafety.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GhostSafety.swift; sourceTree = "<group>"; };
 		1002F02C6B7CDEDF638AC293 /* ChatWorkAnnotation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatWorkAnnotation.swift; sourceTree = "<group>"; };
 		11A6C9325269D547DE2897C0 /* ImageSessionSynchronizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageSessionSynchronizationTests.swift; sourceTree = "<group>"; };
 		11C93EA21443CFCDE79FBFC0 /* ChatGitWorktreeRecovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatGitWorktreeRecovery.swift; sourceTree = "<group>"; };
@@ -1578,6 +1581,7 @@
 				3481A854A0A1A9694626A425 /* GhostLibraryModels.swift */,
 				6501279241FA5B76AC540ED1 /* GhostLibraryViews.swift */,
 				EBEA2E1BFC8D339A1AE484E1 /* GhostModels.swift */,
+				0FA28FCCE631144F40F3D4D2 /* GhostSafety.swift */,
 				4F2C09FF19DA07E24FF7BA99 /* GhostView.swift */,
 			);
 			path = Ghost;
@@ -2607,6 +2611,7 @@
 				CA6EE6E90FD60882A3C2E27D /* GhostLibraryModels.swift in Sources */,
 				4BF7DAC4ACD88E65850F1C3C /* GhostLibraryViews.swift in Sources */,
 				F2B9F7C8B34639EDAC0E1965 /* GhostModels.swift in Sources */,
+				D0FFA0F57F83BF81C1D4DAED /* GhostSafety.swift in Sources */,
 				007D4D7BB7CB7856823951F6 /* GhostView.swift in Sources */,
 				530018C1D89BF63546715147 /* GitHubOAuth.swift in Sources */,
 				8AF08F10D0FA1C760CC3D3B5 /* HeyNativ.mlpackage in Sources */,
@@ -2912,6 +2917,7 @@
 				A7F3643763EB56085A2A833C /* GhostExtensionTests.swift in Sources */,
 				7C8EBE06AB87663762253FBC /* GhostLibraryModels.swift in Sources */,
 				140676F5218644F67E0BD94D /* GhostModels.swift in Sources */,
+				25EA695CDF5ABC46D27D12D0 /* GhostSafety.swift in Sources */,
 				E119D6964D35D4F49AD88EDF /* GitHubOAuth.swift in Sources */,
 				C22170FAE93CAF0FCEF39675 /* GitHubOAuthTests.swift in Sources */,
 				9E5AB6D42F995E0A78C4EA79 /* HubModelSizeResolver.swift in Sources */,

@@ -1,13 +1,6 @@
 import Foundation
 import NativServerKit
 
-/// The phone side of the extension: Ghost's MCP server, spoken to over stdio.
-protocol GhostBridging: Sendable {
-    func start() async throws -> [MCPToolInfo]
-    func call(_ tool: String, argumentsJSON: String) async throws -> String
-    func stop() async
-}
-
 enum GhostBridgeError: LocalizedError {
     case runnerMissing
 

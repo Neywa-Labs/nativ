@@ -30,6 +30,7 @@ struct GhostDevice: Identifiable, Equatable, Sendable {
             guard let range = line.range(of: "model=") else { return nil }
             guard let id = line[..<range.lowerBound].split(separator: " ").first else { return nil }
             let name = line[range.upperBound...].trimmingCharacters(in: .whitespaces)
+            if id.hasPrefix("emulator-") { return GhostDevice(id: String(id), name: "Emulator") }
             return GhostDevice(id: String(id), name: name.isEmpty || name == "unknown" ? "Android phone" : name)
         }
     }

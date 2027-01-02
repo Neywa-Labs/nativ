@@ -115,16 +115,18 @@ struct GhostActivityBar: View {
     let ghost: GhostController
 
     var body: some View {
-        if let device = ghost.selectedDeviceID, let activity = ghost.library.activity(on: device) {
-            HStack(spacing: 8) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(activity.message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("Stop", systemImage: "stop.fill") { Task { await ghost.library.stopActivity(on: device) } }
-                    .buttonStyle(.bordered)
+        ForEach(ghost.library.activeDevices, id: \.self) { device in
+            if let activity = ghost.library.activity(on: device) {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(activity.message(on: ghost.deviceLabel(device)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Stop", systemImage: "stop.fill") { Task { await ghost.library.stopActivity(on: device) } }
+                        .buttonStyle(.bordered)
+                }
             }
         }
     }
@@ -165,14 +167,19 @@ private struct GhostSkillsSection: View {
         } else {
             VStack(spacing: 12) {
                 ForEach(ghost.library.skills) { skill in
-                    GhostRow(title: skill.title, detail: skill.description) {
+                    GhostRow(
+                        title: skill.title,
+                        detail: skill.fits(ghost.mode)
+                            ? skill.description
+                            : "\(skill.description). Switch to \(skill.recordedMode?.rawValue ?? "") to run it."
+                    ) {
                         Button("Run", systemImage: "play.fill") {
                             guard let device = ghost.selectedDeviceID else { return }
                             Task { await ghost.library.run(skill, on: device) }
                         }
                         .disabled(
                             ghost.selectedDeviceID.map { ghost.library.activity(on: $0) != nil } ?? true
-                                || ghost.isRunningTask)
+                                || ghost.isRunningTask || ghost.isRestricted || !skill.fits(ghost.mode))
                         Button("Delete", systemImage: "trash", role: .destructive) { doomed = skill }
                             .labelStyle(.iconOnly)
                             .help("Delete")
@@ -206,7 +213,7 @@ private struct GhostSchedulesSection: View {
     private var skillPicker: some View {
         Picker("Skill", selection: $skill) {
             Text("Choose a Skill").tag("")
-            ForEach(ghost.library.skills) { Text($0.title).tag($0.name) }
+            ForEach(ghost.library.skills.filter { $0.fits(ghost.mode) }) { Text($0.title).tag($0.name) }
         }
         .fixedSize()
     }
@@ -238,7 +245,8 @@ private struct GhostSchedulesSection: View {
             }
         }
         .buttonStyle(.borderedProminent)
-        .disabled(skill.isEmpty || ghost.selectedDeviceID == nil)
+        .disabled(
+            ghost.selectedDeviceID == nil || ghost.isRestricted || !ghost.library.skills.contains { $0.name == skill && $0.fits(ghost.mode) })
     }
 
     var body: some View {
@@ -269,7 +277,11 @@ private struct GhostSchedulesSection: View {
         if !library.schedules.isEmpty {
             VStack(spacing: 12) {
                 ForEach(library.schedules) { schedule in
-                    GhostRow(title: GhostSkill.title(for: schedule.name), detail: schedule.cadence) {
+                    GhostRow(
+                        title: GhostSkill.title(for: schedule.name),
+                        detail: [schedule.cadence, schedule.phoneSerial.map(ghost.deviceLabel)]
+                            .compactMap { $0 }.joined(separator: " · ")
+                    ) {
                         Toggle(
                             "Enabled",
                             isOn: Binding(
@@ -279,6 +291,8 @@ private struct GhostSchedulesSection: View {
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                        .disabled(!schedule.targets(ghost.mode) || ghost.isRestricted)
+                        .help(schedule.targets(ghost.mode) ? "Enabled" : "Switch to its device to turn this on")
                         Button("Delete", systemImage: "trash", role: .destructive) { doomed = schedule }
                         .labelStyle(.iconOnly)
                         .help("Delete")
@@ -303,7 +317,8 @@ private struct GhostSchedulesSection: View {
                 ForEach(library.runs.prefix(10)) { run in
                     GhostRow(
                         title: run.title,
-                        detail: [run.startedAt, run.errorMsg].compactMap { $0 }.joined(separator: " · ")
+                        detail: [run.startedAt, run.phoneSerial.map(ghost.deviceLabel), run.errorMsg]
+                            .compactMap { $0 }.joined(separator: " · ")
                     ) {
                         NativStatusBadge(
                             text: (run.status ?? "unknown").capitalized,
@@ -364,7 +379,7 @@ private struct GhostExploreSection: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(
                             package.isEmpty || ghost.isRunningTask
-                                || (ghost.selectedDeviceID.map { library.activity(on: $0) != nil } ?? true))
+                                || (ghost.selectedDeviceID.map { library.activity(on: $0) != nil } ?? true) || ghost.isRestricted)
                 }
             }
             .confirmationDialog("Explore \(appName(package))?", isPresented: $confirming) {

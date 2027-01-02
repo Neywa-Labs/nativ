@@ -19,8 +19,8 @@ enum GhostEmulatorError: LocalizedError {
             "No Android emulator was found. Install Android Studio or the Android command line tools with the emulator, then try again."
         case .imageMissing:
             "No Android system image was found. Add one in Android Studio’s SDK Manager, then try again."
-        case .exited(let log): "The emulator stopped while starting. See \(log)."
-        case .timedOut(let log): "The emulator took too long to start. See \(log)."
+        case .exited: "The emulator stopped while starting."
+        case .timedOut: "The emulator took too long to start."
         }
     }
 }
@@ -29,6 +29,8 @@ actor GhostEmulator: GhostEmulating {
     static let port = 5580
     static let serial = "emulator-\(port)"
     private static let name = "ghost_demo"
+
+    static var logFile: URL { GhostBackend.defaultDirectory.appending(path: "emulator/emulator.log") }
 
     private let directory: URL
     private var process: Process?

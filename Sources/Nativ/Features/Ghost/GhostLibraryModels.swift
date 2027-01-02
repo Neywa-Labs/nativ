@@ -62,11 +62,11 @@ enum GhostActivity: Equatable, Sendable {
     case running
     case queued
 
-    var message: String {
+    func message(on device: String) -> String {
         switch self {
-        case .exploring: "Ghost is exploring an app on this phone…"
-        case .running: "Ghost is running a skill on this phone…"
-        case .queued: "A skill is queued for this phone…"
+        case .exploring: "Ghost is exploring an app on \(device)…"
+        case .running: "Ghost is running a skill on \(device)…"
+        case .queued: "A skill is queued for \(device)…"
         }
     }
 }
@@ -80,6 +80,19 @@ struct GhostSkill: Identifiable, Equatable, Decodable, Sendable {
     let name: String
     var description = ""
     var id: String { name }
+
+    /// Recorded taps only fit the kind of screen they were made on.
+    static func origin(mode: GhostDeviceMode, deviceName: String) -> String {
+        mode == .emulator ? "Recorded on the emulator" : "Recorded on \(deviceName)"
+    }
+
+    var recordedMode: GhostDeviceMode? {
+        guard description.hasPrefix("Recorded on ") else { return nil }
+        return description.hasPrefix("Recorded on the emulator") ? .emulator : .phone
+    }
+
+    func fits(_ mode: GhostDeviceMode) -> Bool { recordedMode == nil || recordedMode == mode }
+
     var title: String { Self.title(for: name) }
 
     /// The stored name is a folder name; this is how it reads.
@@ -99,10 +112,21 @@ struct GhostSchedule: Identifiable, Equatable, Decodable, Sendable {
     let id: Int
     let name: String
     let scheduleType: String
+    var phoneSerial: String?
     var intervalMinutes: Int?
     var dailyTimes: String?
     var isEnabled: Int?
     var nextRun: String?
+
+    /// Enabled schedules that may not stay armed: any on a real phone, or on a device not shown.
+    static func hidden(from mode: GhostDeviceMode, in schedules: [GhostSchedule]) -> [GhostSchedule] {
+        schedules.filter { $0.isEnabled != 0 && (!$0.targets(mode) || $0.targets(.phone)) }
+    }
+
+    func targets(_ mode: GhostDeviceMode) -> Bool {
+        guard let phoneSerial else { return mode == .phone }
+        return GhostDevice(id: phoneSerial, name: "").mode == mode
+    }
 
     var cadence: String {
         if scheduleType == "daily" {
@@ -120,6 +144,7 @@ struct GhostRun: Identifiable, Equatable, Decodable, Sendable {
     var configJson: String?
     var errorMsg: String?
     var startedAt: String?
+    var phoneSerial: String?
 
     var title: String {
         let config = try? JSONSerialization.jsonObject(with: Data((configJson ?? "").utf8)) as? [String: Any]
@@ -130,6 +155,7 @@ struct GhostRun: Identifiable, Equatable, Decodable, Sendable {
 struct GhostExploreStatus: Equatable, Decodable, Sendable {
     var running = false
     var package: String?
+    var device: String?
     var statesFound: Int?
 }
 

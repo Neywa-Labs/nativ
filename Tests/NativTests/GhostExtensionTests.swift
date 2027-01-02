@@ -8,7 +8,8 @@ final class GhostExtensionTests: XCTestCase {
         let listing = "Device ids (pass only the id):\nabc123  model=Pixel 7\nemulator-5554  model=unknown\n"
         XCTAssertEqual(
             GhostDevice.parse(listing),
-            [GhostDevice(id: "abc123", name: "Pixel 7"), GhostDevice(id: "emulator-5554", name: "Android phone")])
+            [GhostDevice(id: "abc123", name: "Pixel 7"), GhostDevice(id: "emulator-5554", name: "Emulator")])
+        XCTAssertEqual(GhostDevice.parse("x1  model=unknown"), [GhostDevice(id: "x1", name: "Android phone")])
         XCTAssertEqual(GhostDevice.parse("No devices connected."), [])
     }
 
@@ -299,6 +300,107 @@ final class GhostExtensionTests: XCTestCase {
         XCTAssertNil(GhostSystemImage.best(in: sdk.appending(path: "nothing"), abi: "arm64-v8a"))
     }
 
+    func testSkillsRecordedOnOneKindOfDeviceDoNotRunOnTheOther() {
+        let emulated = GhostSkill(name: "a", description: GhostSkill.origin(mode: .emulator, deviceName: "Emulator") + " · 4 steps")
+        let real = GhostSkill(name: "b", description: GhostSkill.origin(mode: .phone, deviceName: "SM-A037F") + " · 4 steps")
+        XCTAssertTrue(emulated.fits(.emulator))
+        XCTAssertFalse(emulated.fits(.phone))
+        XCTAssertFalse(real.fits(.emulator))
+        XCTAssertTrue(GhostSkill(name: "c").fits(.phone))
+    }
+
+    func testFindsSchedulesThatWouldDriveAHiddenDevice() {
+        let real = GhostSchedule(id: 1, name: "a", scheduleType: "daily", phoneSerial: "R9X", isEnabled: 1)
+        let paused = GhostSchedule(id: 2, name: "b", scheduleType: "daily", phoneSerial: "R9X", isEnabled: 0)
+        let emulated = GhostSchedule(id: 3, name: "c", scheduleType: "daily", phoneSerial: "emulator-5580", isEnabled: 1)
+        let all = [real, paused, emulated]
+        XCTAssertEqual(GhostSchedule.hidden(from: .emulator, in: all), [real])
+        XCTAssertEqual(GhostSchedule.hidden(from: .phone, in: all), [real, emulated])
+    }
+
+    func testLookOnlyRefusesEverythingThatActsOnARealPhone() {
+        for tool in ["tap", "tap_element", "type_text", "type_unicode", "press_key", "open_url", "long_press",
+                     "explore_app", "force_stop", "shell", "something_new"] {
+            XCTAssertThrowsError(try GhostLookOnly.arguments(tool, #"{"device":"R9X","x":1,"y":1}"#), tool)
+        }
+        // No device named means it cannot be known to be an emulator.
+        XCTAssertThrowsError(try GhostLookOnly.arguments("press_home", "{}"))
+        XCTAssertThrowsError(try GhostLookOnly.arguments("tap", "not json"))
+    }
+
+    func testLookOnlyLeavesTheEmulatorAlone() throws {
+        let tap = #"{"device":"emulator-5580","x":1,"y":2}"#
+        XCTAssertEqual(try GhostLookOnly.arguments("tap", tap), tap)
+        // Whatever goes on has one device, the one that was checked.
+        let twice = #"{"device":"emulator-5580","device":"R9X","x":1,"y":2}"#
+        if let sent = try? GhostLookOnly.arguments("tap", twice) {
+            XCTAssertEqual(sent.components(separatedBy: #""device""#).count, 2)
+            XCTAssertEqual(sent.contains("R9X"), false)
+        }
+    }
+
+    func testLookOnlySwipesCannotActAsTaps() throws {
+        func swipe(_ x1: Int, _ y1: Int, _ x2: Int, _ y2: Int) throws -> String {
+            try GhostLookOnly.arguments("swipe", #"{"device":"R9X","x1":\#(x1),"y1":\#(y1),"x2":\#(x2),"y2":\#(y2),"duration_ms":5000}"#)
+        }
+        XCTAssertThrowsError(try swipe(300, 800, 300, 800))
+        XCTAssertThrowsError(try swipe(300, 800, 300, 700))
+        XCTAssertThrowsError(try swipe(100, 800, 700, 800))
+        XCTAssertThrowsError(try swipe(300, 20, 300, 900))
+        XCTAssertEqual(
+            try swipe(300, 1200, 300, 500),
+            #"{"device":"R9X","duration_ms":300,"x1":300,"x2":300,"y1":1200,"y2":500}"#)
+    }
+
+    func testLookOnlyOpensOnlyHarmlessAppsAndDropsExtraArguments() throws {
+        XCTAssertThrowsError(try GhostLookOnly.arguments("launch_app", #"{"device":"R9X","package":"com.whatsapp"}"#))
+        XCTAssertThrowsError(
+            try GhostLookOnly.arguments("launch_app", #"{"device":"R9X","package":"com.sec.android.app.clockpackage; input tap 1 1"}"#))
+        XCTAssertEqual(
+            try GhostLookOnly.arguments("launch_app", #"{"device":"R9X","package":"com.sec.android.app.clockpackage","fresh":true}"#),
+            #"{"device":"R9X","package":"com.sec.android.app.clockpackage"}"#)
+    }
+
+    func testTheGuardSitsBetweenTheExtensionAndThePhone() async throws {
+        let phone = RecordingBridge()
+        let bridge = GhostGuardedBridge(base: phone)
+        for serial in ["R9X", "192.168.1.5:5555", "emulator-", "emulator-x", "emulator-5580 "] {
+            _ = try? await bridge.call("tap", argumentsJSON: #"{"device":"\#(serial)","x":1,"y":1}"#)
+        }
+        var calls = await phone.calls
+        XCTAssertEqual(calls, [])
+        _ = try await bridge.call("tap", argumentsJSON: #"{"device":"emulator-5580","x":1,"y":1}"#)
+        calls = await phone.calls
+        XCTAssertEqual(calls, ["tap"])
+    }
+
+    func testLookOnlyCanOpenReddit() throws {
+        XCTAssertEqual(
+            try GhostLookOnly.arguments("launch_app", #"{"device":"R9X","package":"com.reddit.frontpage"}"#),
+            #"{"device":"R9X","package":"com.reddit.frontpage"}"#)
+        XCTAssertThrowsError(try GhostLookOnly.arguments("open_url", #"{"device":"R9X","url":"https://reddit.com"}"#))
+    }
+
+    @MainActor
+    func testTheModelIsToldExactPackageNamesThatAreAllowed() {
+        let named = GhostLookOnly.appNames.split(whereSeparator: { " ;()".contains($0) }).filter { $0.hasPrefix("com.") }
+        XCTAssertEqual(named.count, 5)
+        for package in named {
+            XCTAssertEqual(GhostLookOnly.apps.contains(String(package)), true, String(package))
+            XCTAssertEqual(GhostAgent.lookOnlyInstruction.contains(package), true)
+        }
+        XCTAssertThrowsError(try GhostLookOnly.arguments("launch_app", #"{"device":"R9X","package":"com.reddit.android"}"#)) {
+            XCTAssertEqual($0.localizedDescription.contains("com.reddit.frontpage"), true)
+        }
+    }
+
+    func testLookOnlySwipesStayClearOfTheEdges() {
+        for (x, fromY, toY) in [(10, 1200, 500), (710, 1200, 500), (300, 1590, 900), (300, 900, 100)] {
+            XCTAssertThrowsError(
+                try GhostLookOnly.arguments("swipe", #"{"device":"R9X","x1":\#(x),"y1":\#(fromY),"x2":\#(x),"y2":\#(toY)}"#))
+        }
+    }
+
     /// The page's Cancel button relies on this: a server that never answers can be abandoned.
     func testCancellingInterruptsAServerThatNeverAnswers() async throws {
         let client = MCPClient(executableURL: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"], environment: [:])
@@ -323,4 +425,14 @@ final class GhostManifestTests: XCTestCase {
         XCTAssertFalse(manifest.isEnabledByDefault)
         XCTAssertEqual(manifest.permissions, [.androidDevices, .namespacedStorage])
     }
+}
+
+private actor RecordingBridge: GhostBridging {
+    private(set) var calls: [String] = []
+    func start() async throws -> [MCPToolInfo] { [] }
+    func call(_ tool: String, argumentsJSON: String) async throws -> String {
+        calls.append(tool)
+        return ""
+    }
+    func stop() async {}
 }

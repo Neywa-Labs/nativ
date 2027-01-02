@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct GhostView: View {
@@ -24,6 +25,33 @@ struct GhostView: View {
                 }
                 .frame(minHeight: 50)
                 Divider()
+                if ghost.isRestricted {
+                    HStack(spacing: 8) {
+                        Image(systemName: "eye")
+                            .foregroundStyle(.secondary)
+                        Text("Look only on a real phone: Ghost can open Clock, Calculator or Reddit, scroll, and go back or home. "
+                            + "Tapping, typing, skills, schedules and exploring are off.")
+                            .font(.callout)
+                        Spacer()
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 9)
+                    Divider()
+                }
+                if let warning = ghost.library.safetyWarning {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(NativStatusTone.warning.color)
+                        Text(warning)
+                            .font(.callout)
+                        Spacer()
+                        Button("OK") { ghost.library.safetyWarning = nil }
+                            .buttonStyle(.bordered)
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 9)
+                    Divider()
+                }
             }
             content
         }
@@ -122,7 +150,12 @@ struct GhostView: View {
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
         case .connected where ghost.mode == .emulator:
-            emulatorPlaceholder
+            VStack(spacing: 0) {
+                GhostActivityBar(ghost: ghost)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 9)
+                emulatorPlaceholder
+            }
         case .connected:
             placeholder(
                 "No phone found", symbol: "cable.connector",
@@ -182,13 +215,22 @@ struct GhostView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let message = ghost.emulatorError {
-            placeholder(
-                "Couldn’t Start the Emulator", symbol: "exclamationmark.triangle",
-                message: message, button: "Try Again", action: ghost.startEmulator
-            )
+            ContentUnavailableView {
+                Label("Couldn’t Start the Emulator", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again", action: ghost.startEmulator)
+                    .buttonStyle(.borderedProminent)
+                if FileManager.default.fileExists(atPath: GhostEmulator.logFile.path) {
+                    Button("Show Log") { NSWorkspace.shared.activateFileViewerSelecting([GhostEmulator.logFile]) }
+                        .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             placeholder(
-                "Try Ghost without a phone", symbol: "desktopcomputer",
+                "Try Ghost Without a Phone", symbol: "desktopcomputer",
                 message: "Start a virtual Android phone on this Mac. It is separate from your real phone and needs about 5 GB of free memory.",
                 button: "Start Emulator", action: ghost.startEmulator
             )
@@ -253,6 +295,7 @@ struct GhostView: View {
                 control("Recent apps", symbol: "square.on.square") {
                     ghost.perform("press_key", ["key": "APP_SWITCH"])
                 }
+                .disabled(ghost.isRestricted)
             }
             .disabled(isBusy || ghost.screenError != nil || ghost.selectedDeviceID == nil)
         }
@@ -306,7 +349,7 @@ struct GhostView: View {
                 ContentUnavailableView {
                     Label("Give Ghost a task", systemImage: "sparkles")
                 } description: {
-                    Text("For example: “Open the clock and start a 5 minute timer.”\n\(modelNote)")
+                    Text("For example: “\(ghost.isRestricted ? "Open Reddit and tell me what’s on the front page." : "Open the clock and start a 5 minute timer.")”\n\(modelNote)")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
