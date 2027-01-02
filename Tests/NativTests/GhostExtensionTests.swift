@@ -260,6 +260,45 @@ final class GhostExtensionTests: XCTestCase {
         XCTAssertNil(GhostDevice.selection(among: [], current: "a", mustChoose: false))
     }
 
+    func testRecordsReplayableStepsOnly() throws {
+        XCTAssertNil(try GhostStep.recording("get_screen_tree", argumentsJSON: "{}"))
+        XCTAssertEqual(
+            try GhostStep.recording("tap", argumentsJSON: #"{"x":3,"y":4,"device":"d"}"#),
+            GhostStep(action: "tap", numbers: ["x": 3, "y": 4]))
+        XCTAssertThrowsError(try GhostStep.recording("open_url", argumentsJSON: "{}"))
+        let replay = GhostStep.replay(of: [GhostStep(action: "back")])
+        XCTAssertEqual(replay.map(\.action), ["home", "wait", "back"])
+    }
+
+    func testSkillNamesCannotEscapeTheSkillsFolder() {
+        XCTAssertEqual(GhostSkill.identifier(from: "../My Stop Watch!"), "my_stop_watch")
+        XCTAssertEqual(GhostSkill.identifier(from: "../.."), "")
+    }
+
+    func testGhostErrorResultsAreFailures() throws {
+        XCTAssertEqual(try GhostToolset.outcome(of: "Launched a.b"), "Launched a.b")
+        XCTAssertThrowsError(try GhostToolset.outcome(of: "ERROR: package a.b is not installed."))
+    }
+
+    func testEmulatorsAndPhonesAreKeptApart() {
+        XCTAssertEqual(GhostDevice(id: "emulator-5580", name: "sdk").mode, .emulator)
+        XCTAssertEqual(GhostDevice(id: "R9XYZ", name: "A03s").mode, .phone)
+    }
+
+    func testPicksTheNewestSystemImageForThisProcessor() throws {
+        let sdk = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: sdk) }
+        for image in ["android-9/default/arm64-v8a", "android-35/google_apis_playstore/arm64-v8a",
+                      "android-35/google_apis/arm64-v8a", "android-36/google_apis/x86_64"] {
+            let folder = sdk.appending(path: "system-images/\(image)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appending(path: "system.img"))
+        }
+        let best = GhostSystemImage.best(in: sdk, abi: "arm64-v8a")
+        XCTAssertEqual(best?.path, "system-images/android-35/google_apis/arm64-v8a/")
+        XCTAssertNil(GhostSystemImage.best(in: sdk.appending(path: "nothing"), abi: "arm64-v8a"))
+    }
+
     /// The page's Cancel button relies on this: a server that never answers can be abandoned.
     func testCancellingInterruptsAServerThatNeverAnswers() async throws {
         let client = MCPClient(executableURL: URL(fileURLWithPath: "/bin/sleep"), arguments: ["120"], environment: [:])

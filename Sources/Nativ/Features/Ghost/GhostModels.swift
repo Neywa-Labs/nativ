@@ -1,9 +1,19 @@
 import Foundation
 import NativServerKit
 
+enum GhostDeviceMode: String, CaseIterable, Identifiable, Sendable {
+    case phone = "Real Phone"
+    case emulator = "Emulator"
+
+    var id: String { rawValue }
+}
+
 struct GhostDevice: Identifiable, Equatable, Sendable {
     let id: String
     let name: String
+
+    var isEmulator: Bool { id.hasPrefix("emulator-") }
+    var mode: GhostDeviceMode { isEmulator ? .emulator : .phone }
 
     /// Parses the text returned by Ghost's `list_devices` tool: one `<id>  model=<name>` per line.
     /// The phone to control after a refresh. With several attached, the person has to choose:
@@ -96,6 +106,13 @@ enum GhostToolset {
         case "open_url": "Couldn’t open the link"
         default: "Couldn’t run \(tool)"
         }
+    }
+
+    /// Ghost reports a failed action as an ordinary result starting with `ERROR:`.
+    static func outcome(of result: String) throws -> String {
+        guard result.hasPrefix("ERROR:") else { return result }
+        let text = result.prefix { !$0.isNewline }.dropFirst(6)
+        throw MCPClientError.toolFailed(text.trimmingCharacters(in: .whitespaces))
     }
 
     /// Center, in device pixels, of the element listed as `[index]` in a `get_screen_tree` result.

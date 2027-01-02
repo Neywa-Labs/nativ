@@ -14,7 +14,15 @@ final class GhostController {
     }
 
     private(set) var connection: Connection = .disconnected
-    private(set) var devices: [GhostDevice] = []
+    private(set) var allDevices: [GhostDevice] = []
+    /// The devices of the chosen mode. Control never crosses from one mode to the other by itself.
+    var devices: [GhostDevice] { allDevices.filter { $0.mode == mode } }
+    private(set) var mode = GhostDeviceMode.phone
+    private(set) var isStartingEmulator = false
+    private(set) var isEmulatorRunning = false
+    private(set) var emulatorError: String?
+    private let emulator: any GhostEmulating
+    private var emulatorTask: Task<Void, Never>?
     private(set) var screen: NSImage?
     private(set) var screenPixelSize: CGSize = .zero
     private(set) var log: [GhostLogEntry] = []
@@ -37,6 +45,13 @@ final class GhostController {
         }
     }
     var taskText = ""
+    let library: GhostLibrary
+    /// The last finished task, if Ghost can replay it.
+    private(set) var recording: [GhostStep] = []
+    private(set) var isRecordingSaved = false
+    private var steps: [GhostStep] = []
+    private var isReplayable = true
+    private var nativModel: NativModel?
 
     private let bridge: any GhostBridging
     private var tools: [MCPToolInfo] = []
@@ -45,8 +60,31 @@ final class GhostController {
     private var agentTask: Task<Void, Never>?
     private var isPageVisible = false
 
-    init(bridge: any GhostBridging = GhostMCPBridge()) {
+    init(
+        bridge: any GhostBridging = GhostMCPBridge(), library: GhostLibrary? = nil,
+        emulator: any GhostEmulating = GhostEmulator()
+    ) {
+        self.emulator = emulator
         self.bridge = bridge
+        self.library = library ?? GhostLibrary()
+    }
+
+    /// Ghost's backend runs for as long as the phone is connected.
+    func startLibrary() {
+        guard let nativModel, connection == .connected else { return }
+        let settings = nativModel.settings.normalized()
+        library.start(
+            llmBaseURL: nativModel.activeServerBaseURL ?? settings.serverBaseURL,
+            llmAPIKey: settings.serverAPIKey)
+    }
+
+    func searchApps(_ query: String) async -> [GhostApp] {
+        guard let device = selectedDeviceID,
+              let data = try? JSONSerialization.data(withJSONObject: ["query": query]),
+              let arguments = try? GhostToolset.arguments(String(decoding: data, as: UTF8.self), device: device),
+              let listing = try? await bridge.call("search_apps", argumentsJSON: arguments)
+        else { return [] }
+        return GhostApp.parse(listing)
     }
 
     func connect() {
@@ -57,6 +95,7 @@ final class GhostController {
                 tools = try await bridge.start()
                 try Task.checkCancellation()
                 connection = .connected
+                startLibrary()
                 await refreshDevices()
             } catch {
                 // A cancelled attempt has already been reset by `disconnect`.
@@ -71,8 +110,11 @@ final class GhostController {
         stopTask()
         mirrorTask?.cancel()
         connection = .disconnected
+        library.stop()
+        recording = []
         mustChoosePhone = false
-        devices = []
+        allDevices = []
+        stopEmulator()
         selectedDeviceID = nil
         screen = nil
         Task { await bridge.stop() }
@@ -80,20 +122,58 @@ final class GhostController {
 
     func refreshDevices() async {
         do {
-            devices = GhostDevice.parse(try await bridge.call("list_devices", argumentsJSON: "{}"))
+            allDevices = GhostDevice.parse(try await bridge.call("list_devices", argumentsJSON: "{}"))
+            isEmulatorRunning = allDevices.contains { $0.id == GhostEmulator.serial }
             let lostSelection = selectedDeviceID != nil && !devices.contains { $0.id == selectedDeviceID }
             mustChoosePhone = mustChoosePhone || devices.count > 1 || lostSelection
             selectedDeviceID = GhostDevice.selection(
                 among: devices, current: selectedDeviceID, mustChoose: mustChoosePhone)
             deviceError = nil
         } catch {
-            devices = []
+            allDevices = []
             selectedDeviceID = nil
             deviceError = error.localizedDescription
         }
     }
 
-    func pageAppeared() {
+    func select(mode newMode: GhostDeviceMode) {
+        guard newMode != mode, !isRunningTask else { return }
+        mode = newMode
+        mustChoosePhone = devices.count > 1
+        selectedDeviceID = GhostDevice.selection(among: devices, current: nil, mustChoose: mustChoosePhone)
+    }
+
+    func startEmulator() {
+        guard !isStartingEmulator else { return }
+        isStartingEmulator = true
+        emulatorError = nil
+        emulatorTask = Task {
+            do {
+                let serial = try await emulator.start()
+                try Task.checkCancellation()
+                await refreshDevices()
+                if mode == .emulator { selectedDeviceID = serial }
+            } catch {
+                // A cancelled start has already been reset by `stopEmulator`.
+                guard !Task.isCancelled else { return }
+                emulatorError = error.localizedDescription
+            }
+            isStartingEmulator = false
+        }
+    }
+
+    func stopEmulator() {
+        emulatorTask?.cancel()
+        isStartingEmulator = false
+        emulatorError = nil
+        isEmulatorRunning = false
+        if selectedDeviceID == GhostEmulator.serial { selectedDeviceID = nil }
+        allDevices.removeAll { $0.id == GhostEmulator.serial }
+        Task { await emulator.stop() }
+    }
+
+    func pageAppeared(model: NativModel) {
+        nativModel = model
         isPageVisible = true
         startMirroring()
     }
@@ -169,9 +249,18 @@ final class GhostController {
         }
         isRunningTask = true
         taskText = ""
+        recording = []
+        isRecordingSaved = false
+        steps = []
+        isReplayable = true
         record(GhostLogEntry(kind: .task, title: task, detail: modelID))
         agentTask = Task {
             defer { isRunningTask = false }
+            if let refusal = await library.claim(device) {
+                record(GhostLogEntry(kind: .error, title: "Task not started", detail: refusal))
+                return
+            }
+            defer { Task { await library.release(device) } }
             taskStatus = model.isRunning ? "Working…" : "Starting model server…"
             do {
                 let client = try await chatClient(model: model)
@@ -182,7 +271,11 @@ final class GhostController {
                         let completion = try await client.completeChat($0)
                         return GhostReply(content: completion.content, toolCalls: completion.toolCalls)
                     },
-                    call: { [bridge] in try await bridge.call($0, argumentsJSON: $1) },
+                    call: { [bridge, weak self] in
+                        let result = try await bridge.call($0, argumentsJSON: $1)
+                        await self?.remember($0, argumentsJSON: $1)
+                        return result
+                    },
                     log: { [weak self] in self?.record($0) }
                 )
                 agent.waitingForModel = { [weak self] in self?.taskStatus = $0 ? "Loading model…" : "Working…" }
@@ -200,6 +293,8 @@ final class GhostController {
                         toolChoice: "auto"
                     )
                 }
+                // Only a run that ended with an answer is worth replaying.
+                if isReplayable, log.last?.kind == .reply { recording = steps }
             } catch is CancellationError {
                 record(GhostLogEntry(kind: .stopped, title: "Stopped."))
             } catch NativChatError.httpStatus(let status, _) {
@@ -209,6 +304,18 @@ final class GhostController {
             } catch {
                 record(GhostLogEntry(kind: .error, title: "Task failed", detail: error.localizedDescription))
             }
+        }
+    }
+
+    func saveRecording(named name: String) async {
+        if await library.saveSkill(named: name, steps: recording) { isRecordingSaved = true }
+    }
+
+    private func remember(_ tool: String, argumentsJSON: String) {
+        do {
+            if let step = try GhostStep.recording(tool, argumentsJSON: argumentsJSON) { steps.append(step) }
+        } catch {
+            isReplayable = false
         }
     }
 

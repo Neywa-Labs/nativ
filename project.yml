@@ -112,6 +112,8 @@ targets:
         buildPhase: resources
       - path: Extensions/Ghost/GhostManifest.json
         buildPhase: resources
+      - path: Extensions/Ghost/ghost_backend.py
+        buildPhase: resources
       - path: ThirdParty/ripgrep/Tools
         type: folder
         buildPhase: resources
@@ -226,6 +228,7 @@ targets:
       - path: Sources/Nativ/Features/Extensions/NativKitRuntimeResolver.swift
       - path: Sources/Nativ/Features/Extensions/CustomTool.swift
       - path: Sources/Nativ/Features/Ghost/GhostModels.swift
+      - path: Sources/Nativ/Features/Ghost/GhostLibraryModels.swift
       - path: Sources/Nativ/Features/Ghost/GhostAgent.swift
       - path: Sources/Nativ/Features/Routines/Routine.swift
       - path: Sources/Nativ/Features/Routines/ScheduledTaskChatLinker.swift

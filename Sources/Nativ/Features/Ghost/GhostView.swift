@@ -4,16 +4,43 @@ struct GhostView: View {
     var model: NativModel
     @Bindable var ghost: GhostController
     var titleLeadingInset: CGFloat = 0
+    @State var tab = GhostTab.control
+    @State private var namingSkill = false
+    @State private var skillName = ""
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
+            if ghost.connection == .connected {
+                HStack(spacing: 12) {
+                    if ghost.devices.isEmpty {
+                        Spacer()
+                    } else {
+                        GhostTabBar(selection: $tab)
+                    }
+                    modePicker
+                        .padding(.trailing, 24)
+                }
+                .frame(minHeight: 50)
+                Divider()
+            }
             content
         }
+        .onChange(of: tab) { ghost.library.notice = nil }
         .background(Color.nativMainContentBackground)
-        .onAppear(perform: ghost.pageAppeared)
+        .onAppear { ghost.pageAppeared(model: model) }
         .onDisappear(perform: ghost.pageDisappeared)
+    }
+
+    private var modePicker: some View {
+        Picker("Device", selection: Binding(get: { ghost.mode }, set: { ghost.select(mode: $0) })) {
+            ForEach(GhostDeviceMode.allCases) { Text($0.rawValue).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .disabled(ghost.isRunningTask)
     }
 
     private var header: some View {
@@ -71,6 +98,10 @@ struct GhostView: View {
                 }
                 .help("Refresh")
             }
+            if ghost.mode == .emulator, ghost.isEmulatorRunning {
+                Button("Stop Emulator", systemImage: "power", action: ghost.stopEmulator)
+                    .help("Stop Emulator")
+            }
             Button("Disconnect", systemImage: "xmark.circle", action: ghost.disconnect)
                 .help("Disconnect")
         }
@@ -79,6 +110,8 @@ struct GhostView: View {
     @ViewBuilder
     private var content: some View {
         switch ghost.connection {
+        case .connected where !ghost.devices.isEmpty && tab != .control:
+            GhostLibraryView(tab: tab, ghost: ghost)
         case .connected where !ghost.devices.isEmpty:
             HStack(spacing: 0) {
                 phonePane
@@ -88,6 +121,8 @@ struct GhostView: View {
                 agentPane
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
+        case .connected where ghost.mode == .emulator:
+            emulatorPlaceholder
         case .connected:
             placeholder(
                 "No phone found", symbol: "cable.connector",
@@ -109,15 +144,53 @@ struct GhostView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .disconnected:
-            placeholder(
-                "Connect your phone", symbol: "iphone.gen3",
-                message: "Plug an Android phone into this Mac with USB debugging enabled.",
-                button: "Connect", action: ghost.connect
-            )
+            ContentUnavailableView {
+                Label("Connect your phone", systemImage: "iphone.gen3")
+            } description: {
+                Text("Plug an Android phone into this Mac with USB debugging enabled, or try Ghost on an emulator.")
+            } actions: {
+                Button("Connect", action: ghost.connect)
+                    .buttonStyle(.borderedProminent)
+                Button("Use an Emulator") {
+                    ghost.select(mode: .emulator)
+                    ghost.connect()
+                }
+                .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message):
             placeholder(
                 "Couldn’t start Ghost", symbol: "exclamationmark.triangle",
                 message: message, button: "Try Again", action: ghost.connect
+            )
+        }
+    }
+
+    @ViewBuilder
+    private var emulatorPlaceholder: some View {
+        if ghost.isStartingEmulator {
+            VStack(spacing: 12) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Starting the emulator…")
+                    .font(.callout)
+                Text("This usually takes under a minute.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Cancel", action: ghost.stopEmulator)
+                    .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let message = ghost.emulatorError {
+            placeholder(
+                "Couldn’t Start the Emulator", symbol: "exclamationmark.triangle",
+                message: message, button: "Try Again", action: ghost.startEmulator
+            )
+        } else {
+            placeholder(
+                "Try Ghost without a phone", symbol: "desktopcomputer",
+                message: "Start a virtual Android phone on this Mac. It is separate from your real phone and needs about 5 GB of free memory.",
+                button: "Start Emulator", action: ghost.startEmulator
             )
         }
     }
@@ -181,7 +254,7 @@ struct GhostView: View {
                     ghost.perform("press_key", ["key": "APP_SWITCH"])
                 }
             }
-            .disabled(ghost.isRunningTask || ghost.screenError != nil || ghost.selectedDeviceID == nil)
+            .disabled(isBusy || ghost.screenError != nil || ghost.selectedDeviceID == nil)
         }
     }
 
@@ -196,11 +269,15 @@ struct GhostView: View {
         .accessibilityLabel(title)
     }
 
+    private var isBusy: Bool {
+        ghost.isRunningTask || ghost.selectedDeviceID.map(ghost.library.isDriving) == true
+    }
+
     /// Click taps the phone; drag swipes it. Disabled while the model is driving.
     private func touchGesture(in size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onEnded { value in
-                guard !ghost.isRunningTask,
+                guard !isBusy,
                       let start = GhostGeometry.devicePoint(
                         for: value.startLocation, in: size, image: ghost.screenPixelSize)
                 else { return }
@@ -251,7 +328,42 @@ struct GhostView: View {
                     }
                 }
             }
+            if !ghost.recording.isEmpty, ghost.library.state == .ready {
+                saveBar
+            }
+            GhostActivityBar(ghost: ghost)
+                .frame(maxWidth: 680)
+                .padding(.horizontal, 22)
             composer
+        }
+    }
+
+    private var saveBar: some View {
+        HStack(spacing: 8) {
+            if let notice = ghost.library.notice {
+                GhostNoticeText(notice: notice)
+                    .font(.caption)
+            }
+            Spacer()
+            if !ghost.isRecordingSaved {
+                Button("Save as Skill…", systemImage: "square.and.arrow.down") {
+                    skillName = ""
+                    namingSkill = true
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: 680)
+        .padding(.horizontal, 22)
+        .padding(.top, 8)
+        .alert("Save as Skill", isPresented: $namingSkill) {
+            TextField("Name", text: $skillName)
+            Button("Save") {
+                Task { await ghost.saveRecording(named: skillName) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Ghost replays the same taps without a model, so it works while the app looks the same.")
         }
     }
 
@@ -260,7 +372,7 @@ struct GhostView: View {
     }
 
     private var canRun: Bool {
-        modelID != nil && ghost.selectedDeviceID != nil && !ghost.taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        modelID != nil && ghost.selectedDeviceID != nil && !isBusy && !ghost.taskText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     /// Shaped like the chat composer: a rounded field with a circular send button bottom-right.
