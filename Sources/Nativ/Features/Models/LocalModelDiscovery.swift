@@ -676,9 +676,7 @@ enum LocalModelDiscovery {
                 return nil
             }
 
-            let blobsURL = repoURL.appendingPathComponent("blobs", isDirectory: true)
-            let hasPartialBlob = ((try? fileManager.contentsOfDirectory(atPath: blobsURL.path)) ?? [])
-                .contains { $0.hasSuffix(".incomplete") }
+            let hasPartialBlob = hasPartialBlob(inRepository: repoURL, fileManager: fileManager)
             let hasMissingShards = snapshotURL.map {
                 safetensorsShardIndexStatus(at: $0, fileManager: fileManager) == .incomplete
             } ?? false
@@ -1146,7 +1144,12 @@ enum LocalModelDiscovery {
             // The index describes a different build of the model, so fall back
             // to the shards on disk — but only accept a set that is complete on
             // its own, so a partially downloaded snapshot stays hidden.
-            return safetensorsShardsLookComplete(at: snapshotURL, fileManager: fileManager)
+            // A single-shard model whose shard is still downloading also has
+            // no indexed shards on disk, and auxiliary weights such as
+            // `mtp.safetensors` can pass the shard check alone, so a blob
+            // still in flight rules the snapshot out.
+            return !hasPartialBlob(repositoryOf: snapshotURL, fileManager: fileManager)
+                && safetensorsShardsLookComplete(at: snapshotURL, fileManager: fileManager)
         case .absent:
             break
         }
@@ -1189,6 +1192,28 @@ enum LocalModelDiscovery {
         private enum CodingKeys: String, CodingKey {
             case weightMap = "weight_map"
         }
+    }
+
+    /// Whether a Hugging Face cache repository still has a download in flight,
+    /// marked by an `.incomplete` file in its `blobs` directory.
+    private static func hasPartialBlob(inRepository repoURL: URL, fileManager: FileManager) -> Bool {
+        let blobsURL = repoURL.appendingPathComponent("blobs", isDirectory: true)
+        return ((try? fileManager.contentsOfDirectory(atPath: blobsURL.path)) ?? [])
+            .contains { $0.hasSuffix(".incomplete") }
+    }
+
+    /// `hasPartialBlob(inRepository:)` for the repository that holds a
+    /// `snapshots/<revision>` directory. Snapshots outside the Hugging Face
+    /// cache layout have no `blobs` sibling and report `false`.
+    private static func hasPartialBlob(repositoryOf snapshotURL: URL, fileManager: FileManager) -> Bool {
+        let snapshotsURL = snapshotURL.deletingLastPathComponent()
+        guard snapshotsURL.lastPathComponent == "snapshots" else {
+            return false
+        }
+        return hasPartialBlob(
+            inRepository: snapshotsURL.deletingLastPathComponent(),
+            fileManager: fileManager
+        )
     }
 
     /// Decides whether the `.safetensors` files in a snapshot form a complete
