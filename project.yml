@@ -110,6 +110,10 @@ targets:
         buildPhase: resources
       - path: Extensions/VoiceDictation/Manifest.json
         buildPhase: resources
+      - path: Extensions/Ghost/GhostManifest.json
+        buildPhase: resources
+      - path: Extensions/Ghost/ghost_backend.py
+        buildPhase: resources
       - path: ThirdParty/ripgrep/Tools
         type: folder
         buildPhase: resources
@@ -117,6 +121,8 @@ targets:
       - target: NativServerKit
       - target: NativExtensionSDK
       - target: VoiceDictationExtensionRuntime
+        embed: true
+      - target: GhostExtensionRuntime
         embed: true
       - package: Sparkle
         product: Sparkle
@@ -182,6 +188,30 @@ targets:
         CURRENT_PROJECT_VERSION: 27
         SKIP_INSTALL: YES
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"
+  GhostExtensionRuntime:
+    type: extensionkit-extension
+    platform: macOS
+    configFiles:
+      Debug: Configuration/Signing.xcconfig
+      Release: Configuration/Signing.xcconfig
+    sources:
+      - path: Extensions/Ghost/Runtime
+      - path: Extensions/Ghost/GhostManifest.json
+        buildPhase: resources
+    dependencies:
+      - target: NativExtensionSDK
+    settings:
+      base:
+        ARCHS: arm64
+        MACOSX_DEPLOYMENT_TARGET: "26.0"
+        ENABLE_HARDENED_RUNTIME: YES
+        PRODUCT_BUNDLE_IDENTIFIER: $(NATIV_GHOST_EXTENSION_BUNDLE_IDENTIFIER)
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: Configuration/GhostExtension-Info.plist
+        MARKETING_VERSION: 0.4.8
+        CURRENT_PROJECT_VERSION: 27
+        SKIP_INSTALL: YES
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks"
   NativTests:
     type: bundle.unit-test
     platform: macOS
@@ -197,6 +227,10 @@ targets:
       - path: Sources/Nativ/Features/Extensions/NativKitLibrary.swift
       - path: Sources/Nativ/Features/Extensions/NativKitRuntimeResolver.swift
       - path: Sources/Nativ/Features/Extensions/CustomTool.swift
+      - path: Sources/Nativ/Features/Ghost/GhostModels.swift
+      - path: Sources/Nativ/Features/Ghost/GhostLibraryModels.swift
+      - path: Sources/Nativ/Features/Ghost/GhostAgent.swift
+      - path: Sources/Nativ/Features/Ghost/GhostSafety.swift
       - path: Sources/Nativ/Features/Routines/Routine.swift
       - path: Sources/Nativ/Features/Routines/ScheduledTaskChatLinker.swift
       - path: Sources/Nativ/Features/Routines/ScheduledTaskNotification.swift

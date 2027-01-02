@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "com.nativ.ghost",
+  "version": "1.0.0",
+  "minimumNativVersion": "0.1.0",
+  "displayName": "Ghost",
+  "summary": "Connect an Android phone and let a local model operate it, powered by Ghost in the Droid.",
+  "developer": "Ghost in the Droid",
+  "systemImage": "iphone.gen3",
+  "included": true,
+  "enabledByDefault": false,
+  "runtime": "extensionFoundation",
+  "extensionPoint": "com.nativ.extension",
+  "runtimeBundleIdentifier": "dev.local.Nativ.GhostExtension",
+  "contributions": {
+    "sidebar": [
+      { "id": "com.nativ.ghost.phone", "title": "Ghost", "systemImage": "iphone.gen3", "order": 260 }
+    ],
+    "commands": [],
+    "shortcuts": [],
+    "settings": []
+  },
+  "permissions": ["devices.android", "storage.namespaced"]
+}
